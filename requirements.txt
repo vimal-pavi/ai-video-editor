@@ -1,0 +1,9 @@
+fastapi>=0.115
+uvicorn>=0.30
+python-multipart>=0.0.9
+anthropic>=2.16
+pydantic>=2.8
+numpy>=2.0
+# Optional, enable when the host can download models / reach sites:
+# faster-whisper>=1.2   # local speech-to-text (word timestamps for captions, silence/repeat removal)
+# yt-dlp                # download reference videos from links (Instagram/YouTube), best effort

@@ -1,0 +1,90 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>AI Video Editor</title>
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<header>
+  <div class="brand">AI Video Editor</div>
+  <div id="health" class="pill">…</div>
+</header>
+
+<main>
+  <section id="create">
+    <h1>Turn raw footage into the video you have in mind</h1>
+    <p class="lead">Give us three things. We analyse everything, write a script, edit, and only show you the result once it passes our quality checks.</p>
+    <form id="form">
+      <div class="card">
+        <div class="step">1</div>
+        <h2>Raw footage</h2>
+        <p class="hint">One or more clips, up to 1 GB each.</p>
+        <label class="drop" id="drop-raw"><input type="file" name="raw" accept="video/*" multiple required><span>Drop video files or click to choose</span></label>
+        <ul class="files" id="list-raw"></ul>
+      </div>
+      <div class="card">
+        <div class="step">2</div>
+        <h2>References you love <span class="opt">optional</span></h2>
+        <p class="hint">Reels or videos whose style you want. Upload files and/or paste links.</p>
+        <label class="drop" id="drop-ref"><input type="file" name="references" accept="video/*" multiple><span>Drop reference videos</span></label>
+        <ul class="files" id="list-ref"></ul>
+        <textarea name="reference_links" rows="2" placeholder="https://www.instagram.com/reel/...  (one per line)"></textarea>
+      </div>
+      <div class="card">
+        <div class="step">3</div>
+        <h2>Describe the output</h2>
+        <p class="hint">As much or as little as you like: length, platform, mood, hook, captions, lighting, camera…</p>
+        <div class="brief-wrap">
+          <textarea name="brief" id="brief" rows="6" placeholder="e.g. 18 second Meta ad, quirky and fast. Hook by the 3rd second. Bold captions with yellow highlights like the reference. Warm lighting. End with 'Download now'."></textarea>
+          <button type="button" id="mic" class="ghost" title="Dictate">🎙 Speak</button>
+        </div>
+        <details><summary>Add background music (optional)</summary>
+          <input type="file" name="music" accept="audio/*">
+        </details>
+      </div>
+      <button type="submit" id="go" class="primary">Create my video</button>
+      <div id="upload-progress" class="hidden"><div class="bar"><div id="upload-bar"></div></div><span id="upload-text"></span></div>
+    </form>
+  </section>
+
+  <section id="project" class="hidden">
+    <div class="stepper" id="stepper">
+      <div data-s="analysis">360° analysis</div>
+      <div data-s="directing">Script</div>
+      <div data-s="rendering">Edit</div>
+      <div data-s="evaluating">Quality checks</div>
+      <div data-s="done">Ready</div>
+    </div>
+    <p id="status-msg" class="status"></p>
+
+    <div class="grid">
+      <div>
+        <div id="player-wrap" class="card hidden">
+          <video id="player" controls playsinline></video>
+          <div class="row">
+            <a id="download" class="primary small" download>Download</a>
+            <span id="score" class="pill"></span>
+          </div>
+        </div>
+        <div id="feedback-card" class="card hidden">
+          <h2>What should change?</h2>
+          <div class="stars" id="stars"></div>
+          <textarea id="fb-text" rows="3" placeholder="e.g. Make the hook punchier, captions smaller, cut the part where I look away"></textarea>
+          <button id="fb-send" class="primary small">Send feedback</button>
+        </div>
+      </div>
+      <div>
+        <div class="card"><h2>Iterations</h2><ol id="iters" class="iters"></ol></div>
+        <div class="card"><h2>What we understood</h2><div id="understanding"></div></div>
+        <div class="card"><h2>Quality report</h2><div id="checks"></div></div>
+        <div class="card"><h2>Activity</h2><ul id="events" class="events"></ul></div>
+      </div>
+    </div>
+    <p><a href="/" class="ghost">+ New project</a> · <a href="/api/playbook" target="_blank">Learned playbook</a></p>
+  </section>
+</main>
+<script src="app.js"></script>
+</body>
+</html>

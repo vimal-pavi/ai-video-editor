@@ -1,0 +1,39 @@
+"""Runtime configuration. Everything is overridable with environment variables."""
+from __future__ import annotations
+
+import os
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent.parent
+DATA_DIR = Path(os.getenv("AVE_DATA_DIR", ROOT / "data"))
+PROJECTS_DIR = DATA_DIR / "projects"
+PLAYBOOK_PATH = DATA_DIR / "playbook.json"
+
+MAX_UPLOAD_BYTES = int(os.getenv("AVE_MAX_UPLOAD_BYTES", str(1024**3)))  # 1 GB per file
+
+# LLM ("brain" of every agent). Set AVE_LLM=mock to run the whole pipeline offline with heuristics.
+LLM_MODEL = os.getenv("AVE_LLM_MODEL", "claude-opus-5-5")
+LLM_EFFORT = os.getenv("AVE_LLM_EFFORT", "high")
+
+
+def llm_enabled() -> bool:
+    if os.getenv("AVE_LLM", "").lower() == "mock":
+        return False
+    return bool(os.getenv("ANTHROPIC_API_KEY") or os.getenv("ANTHROPIC_AUTH_TOKEN"))
+
+
+# Quality loop (Step 4)
+PASS_THRESHOLD = float(os.getenv("AVE_PASS_THRESHOLD", "90"))
+MAX_ITERATIONS = int(os.getenv("AVE_MAX_ITERATIONS", "4"))
+
+# Analysis sampling
+SAMPLE_FPS = float(os.getenv("AVE_SAMPLE_FPS", "4"))
+MAX_KEYFRAMES_PER_VIDEO = int(os.getenv("AVE_MAX_KEYFRAMES", "24"))
+
+# Rendering
+RENDER_CRF = int(os.getenv("AVE_RENDER_CRF", "17"))  # visually lossless-ish: guardrail "quality never drops"
+RENDER_PRESET = os.getenv("AVE_RENDER_PRESET", "medium")
+CAPTION_FONT = os.getenv("AVE_CAPTION_FONT", "Inter")
+
+for d in (DATA_DIR, PROJECTS_DIR):
+    d.mkdir(parents=True, exist_ok=True)
