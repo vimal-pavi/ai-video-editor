@@ -41,7 +41,7 @@ else {
 $("#form").addEventListener("submit", (ev) => {
   ev.preventDefault();
   const fd = new FormData(ev.target);
-  for (const k of ["references", "music"]) {
+  for (const k of ["references", "music", "logo"]) {
     const vals = fd.getAll(k).filter((f) => f && f.size);
     fd.delete(k); vals.forEach((v) => fd.append(k, v));
   }
@@ -128,6 +128,13 @@ async function showIteration(p, n, final = false) {
   $("#music").innerHTML = !mc ? "No music" : mc.provider === "jamendo"
     ? `Music: “${esc(mc.title)}” by ${esc(mc.artist)} · <a href="${esc(mc.license)}" target="_blank" rel="noopener">licence</a>`
     : `Music: ${esc(mc.title)}${mc.note ? ` <span class="warn">· ${esc(mc.note)}</span>` : ""}${mc.sfx_cues ? ` · ${mc.sfx_cues} sound effects` : ""}`;
+  const dm = it.director || {};
+  $("#director").innerHTML = dm.mode === "claude" ? "Edited by the Claude director"
+    : dm.mode ? `<span class="warn">Edited by the offline director: Claude was unavailable (${esc(dm.reason || "unknown")}). It can only follow simple notes like "music louder".</span>` : "";
+  const fa = it.feedback_applied || [];
+  $("#notes-applied").classList.toggle("hidden", !(it.notes || fa.length));
+  $("#notes-list").innerHTML = (it.notes ? `<li class="hint">Your notes: “${esc(it.notes)}”</li>` : "") +
+    fa.map((f) => `<li><b>${esc(f.note)}</b> → ${esc(f.change)}</li>`).join("");
   fetch(`/api/projects/${p.id}/iterations/${n}/script`).then((r) => r.json()).then((sc) => {
     const sk = sc.skills_used || [];
     $("#music").innerHTML += sk.length ? `<br>Editing skills used: ${sk.map((x) => `<span class="pill">${esc(x)}</span>`).join(" ")}` : "";

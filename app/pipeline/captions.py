@@ -38,6 +38,8 @@ PRESETS = {
     "clean_minimal": dict(bold=False, outline=2, shadow=1, upper=False, pop=False, box=False, karaoke=False),
     "beauty_soft": dict(bold=False, outline=0, shadow=2, upper=False, pop=False, box=False, karaoke=False),
     "edu_boxed": dict(bold=True, outline=0, shadow=0, upper=False, pop=False, box=True, karaoke=True),
+    # premium UGC look: sentence case, words appear as they are spoken, the current word sits in a white pill
+    "pill_clean": dict(bold=False, outline=0, shadow=2, upper=False, pop=False, box=False, karaoke=False),
 }
 
 # Fallbacks for scripts Inter does not cover (e.g. Hindi). First existing file wins.
@@ -157,13 +159,13 @@ def _draw_block(b: Block) -> Image.Image:
                                     radius=int(b.size * 0.2), fill=_rgb(bx))
             x += wl + space
 
-    def put(layer: Image.Image, color_of, stroke: int, offset: tuple[int, int] = (0, 0)) -> None:
+    def put(layer: Image.Image, color_of, stroke: int, offset: tuple[int, int] = (0, 0), skip_boxed=False) -> None:
         dd = ImageDraw.Draw(layer)
         for i, ln in enumerate(lines):
             x = (W - line_ws[i]) / 2 + offset[0]
             y = pad + i * line_h + offset[1]
             for t, c, v, bx, f, wl in ln:
-                if v:
+                if v and not (skip_boxed and bx):
                     st = 0 if (bx or b.button) else stroke
                     dd.text((x, y), t, font=f, fill=color_of(c), stroke_width=st,
                             stroke_fill=_rgb(b.outline_color) if st else None)
@@ -171,7 +173,7 @@ def _draw_block(b: Block) -> Image.Image:
 
     if b.shadow:
         sh = Image.new("RGBA", (W, H), (0, 0, 0, 0))
-        put(sh, lambda c: (0, 0, 0, 170), b.outline, (b.shadow * 2, b.shadow * 2))
+        put(sh, lambda c: (0, 0, 0, 170), b.outline, (b.shadow * 2, b.shadow * 2), skip_boxed=True)
         img = Image.alpha_composite(img, sh.filter(ImageFilter.GaussianBlur(b.shadow * 1.5)))
     put(img, lambda c: _rgb(c), b.outline)
     return img
@@ -205,7 +207,7 @@ def _ease_out_bounce(k: float) -> float:
 
 ANIM_LEN = {"pop_bounce": 0.4, "pop": 0.21, "slide_up": 0.3, "drop_in": 0.5, "zoom_slam": 0.45, "wiggle": 0.55,
             "fade_rise": 0.32, "fade": 0.12, "shake": 0.4, "cap_pop": 0.09, "cap_fade": 0.06, "highlight_box": 0.25,
-            "word_reveal": 0.2}
+            "word_reveal": 0.2, "pill_reveal": 0.18, "callout": 0.55}
 
 
 @dataclass
@@ -258,6 +260,11 @@ class Event:
             return 1 + 0.08 * e, 1, 0.045 * e * math.sin(dt * 75), 0.025 * e * math.sin(dt * 57), 3 * e * math.sin(dt * 40)
         if a == "word_reveal" and dt < 0.2:
             return 1, max(dt / 0.08, 0.1), 0, 0.1 * (1 - _ease_out_cubic(dt / 0.2)), 0
+        if a == "pill_reveal" and dt < 0.18:
+            k = _ease_out_cubic(dt / 0.18)
+            return 0.96 + 0.04 * k, max(k, 0.05), 0, 0.12 * (1 - k), 0
+        if a == "callout":
+            return min(1.0, max(dt, 0.0) / 0.55), 1, 0, 0, 0
         if a == "cap_pop" and dt < 0.09:
             return 1.12 - 0.12 * dt / 0.09, 1.0, 0, 0, 0
         if a == "cap_fade" and dt < 0.06:
@@ -296,6 +303,64 @@ def _place(frame: Image.Image, img: Image.Image, b: Block, scale: float, alpha: 
         frame.alpha_composite(img.crop((sx, sy, ex, ey)), (x + sx, y + sy))
 
 
+# ----------------------------------------------------------------------------------- pointer callouts
+@dataclass(frozen=True)
+class Callout:
+    """A benefit label pinned to the subject: translucent pill, thin line, ring dot on the subject."""
+    text: str
+    ax: int     # anchor (subject) in output pixels
+    ay: int
+    size: int   # label font px
+
+
+def _draw_callout(frame: Image.Image, c: Callout, k: float) -> None:
+    """k = animation progress 0..1: label fades/scales in, then the line draws down, then the dot pops."""
+    W, H = frame.size
+    font = _font(c.size, True, c.text)
+    tw = font.getlength(c.text)
+    asc, desc = font.getmetrics()
+    padx, pady = int(c.size * 0.6), int(c.size * 0.38)
+    bw, bh = int(tw + 2 * padx), int(asc + desc + 2 * pady)
+    m = int(W * 0.04)
+    cx = int(min(max(c.ax, bw / 2 + m), W - bw / 2 - m))
+    gap = int(H * 0.11)
+    above = c.ay - gap - bh >= int(H * 0.06)
+    top = c.ay - gap - bh if above else c.ay + gap
+    top = int(min(max(top, int(H * 0.04)), H - bh - int(H * 0.04)))
+    layer = Image.new("RGBA", frame.size, (0, 0, 0, 0))
+    d = ImageDraw.Draw(layer)
+    a_label = _ease_out_cubic(k / 0.45)
+    # label (drawn on its own canvas so it can scale in)
+    lab = Image.new("RGBA", (bw, bh), (0, 0, 0, 0))
+    ld = ImageDraw.Draw(lab)
+    ld.rounded_rectangle([0, 0, bw - 1, bh - 1], radius=int(bh * 0.32), fill=(28, 28, 30, 150),
+                         outline=(255, 255, 255, 60), width=max(1, c.size // 22))
+    ld.text((padx, pady), c.text, font=font, fill=(255, 255, 255, 255))
+    sc = 0.86 + 0.14 * a_label
+    if sc < 0.999:
+        lab = lab.resize((max(1, int(bw * sc)), max(1, int(bh * sc))), Image.LANCZOS)
+    if a_label < 0.999:
+        lab.putalpha(lab.getchannel("A").point(lambda v: int(v * a_label)))
+    # line from the label edge to the dot
+    lw = max(2, c.size // 13)
+    r = max(5, int(c.size * 0.34))
+    y0 = top + bh if above else top
+    y1 = c.ay - r if above else c.ay + r
+    kl = min(1.0, max(0.0, (k - 0.3) / 0.4))
+    if kl > 0:
+        ye = y0 + (y1 - y0) * _ease_out_cubic(kl)
+        d.line([(c.ax if abs(c.ax - cx) < bw / 2 else cx, y0), (c.ax, ye)], fill=(255, 255, 255, 235), width=lw)
+    kd = min(1.0, max(0.0, (k - 0.62) / 0.38))
+    if kd > 0:
+        rr = r * (0.6 + 0.4 * _ease_out_back(kd))
+        d.ellipse([c.ax - rr - 2, c.ay - rr - 2, c.ax + rr + 2, c.ay + rr + 2], outline=(0, 0, 0, 70), width=lw)
+        d.ellipse([c.ax - rr, c.ay - rr, c.ax + rr, c.ay + rr], outline=(255, 255, 255, 240), width=lw)
+        ri = rr * 0.42
+        d.ellipse([c.ax - ri, c.ay - ri, c.ax + ri, c.ay + ri], fill=(255, 255, 255, 250))
+    layer.alpha_composite(lab, (int(cx - lab.width / 2), int(top + (bh - lab.height) / 2)))
+    frame.alpha_composite(layer)
+
+
 # ----------------------------------------------------------------------------------- styling by vibe
 VIBE_ANIMS = {
     "fun": ["pop_bounce", "slide_up", "wiggle", "drop_in", "highlight_box"],
@@ -304,6 +369,7 @@ VIBE_ANIMS = {
     "luxury": ["fade_rise", "word_reveal"],
     "educational": ["slide_up", "highlight_box", "fade_rise"],
     "emotional": ["fade_rise", "word_reveal"],
+    "ugc": ["pill_reveal"],
 }
 VIBE_PALETTE = {
     "fun": ["#FFD400", "#FF4FA3", "#3DF2FF", "#7CFF6B"],
@@ -312,6 +378,7 @@ VIBE_PALETTE = {
     "luxury": ["#E8C77E"],
     "educational": ["#FFD400", "#4FC3FF"],
     "emotional": ["#FFE3B3"],
+    "ugc": ["#FFFFFF"],
 }
 # animation -> sound effect, per vibe. None = silent. "headline"/"cta"/"emphasis" are special keys.
 SFX_MAP = {
@@ -324,8 +391,9 @@ SFX_MAP = {
     "educational": {"highlight_box": "click", "slide_up": "bubble", "headline": "swoosh_up", "cta": "ding",
                     "emphasis": "ding"},
     "emotional": {"headline": "swoosh_up", "cta": "chime", "emphasis": "chime"},
+    "ugc": {"cta": "ding"},  # testimonial/UGC: no cartoon sounds
 }
-SOFT_VIBES = {"clean", "luxury", "emotional"}
+SOFT_VIBES = {"clean", "luxury", "emotional", "ugc"}
 LEGACY_ANIM = {"pop": "pop_bounce", "fade": "fade_rise", "none": "none"}
 
 
@@ -334,8 +402,8 @@ def _norm(word: str) -> str:
 
 
 def build_events(cap: CaptionStyle, words: list[tuple[str, float, float]], overlays: list[dict],
-                 w: int, h: int, burn_captions: bool, cta: dict | None = None
-                 ) -> tuple[list[Event], list[tuple[float, str, float]]]:
+                 w: int, h: int, burn_captions: bool, cta: dict | None = None, callouts: list[dict] | None = None,
+                 breaks: list[float] | None = None) -> tuple[list[Event], list[tuple[float, str, float]]]:
     """Returns (events to draw, sound-effect cues as (time, kind, gain_db))."""
     p = PRESETS.get(cap.preset, PRESETS["bold_pop"])
     vibe = getattr(cap, "vibe", "fun") or "fun"
@@ -362,6 +430,11 @@ def build_events(cap: CaptionStyle, words: list[tuple[str, float, float]], overl
         ev.append(Event(o["a"], o["b"], blk, anim, layer=2))
         cue(o["a"], smap.get("headline"), 2)
 
+    for c in callouts or []:
+        if c.get("text", "").strip() and c["b"] > c["a"]:
+            blk = Callout(c["text"].strip()[:40], int(c["ax"]), int(c["ay"]), max(14, int(h * 0.024)))
+            ev.append(Event(c["a"], c["b"], blk, "callout", layer=1))
+
     if cta and cta.get("text", "").strip() and cta["b"] > cta["a"]:
         toks = tuple(_tok(t, "#111111") for t in cta["text"].upper().split())
         blk = Block(toks, int(h * 0.05), True, 0, cap.outline_color, 0, False, "bottom", int(h * 0.075),
@@ -371,9 +444,14 @@ def build_events(cap: CaptionStyle, words: list[tuple[str, float, float]], overl
 
     if burn_captions and words and cap.preset != "none":
         anims = [LEGACY_ANIM.get(a, a) for a in (getattr(cap, "animations", None) or VIBE_ANIMS.get(vibe, ["pop_bounce"]))]
+        pill = cap.preset == "pill_clean"
+        if pill:
+            anims = ["pill_reveal"]
         palette = [c for c in (getattr(cap, "palette", None) or VIBE_PALETTE.get(vibe, [])) if re.fullmatch(r"#[0-9a-fA-F]{6}", c)]
         palette = palette or [cap.highlight_color]
         emph = {_norm(x) for x in (getattr(cap, "emphasis_words", None) or []) if _norm(x)}
+        if pill or vibe == "ugc":
+            emph = set()  # clean UGC look: no slammed words
         pos = cap.position
         margin = int(h * (0.22 if pos == "lower_third" else 0.08 if pos in ("top", "bottom") else 0))
         size = int(h * cap.size_pct / 100)
@@ -381,7 +459,14 @@ def build_events(cap: CaptionStyle, words: list[tuple[str, float, float]], overl
         # never let one caption group span an emphasis word plus others: split around it
         groups: list[list[tuple[str, float, float]]] = []
         cur: list[tuple[str, float, float]] = []
+        cuts = sorted(breaks or [])
+        words = [wd for wd in words if _norm(wd[0]) not in {"um", "uh", "erm", "hmm", "umm", "uhh"}]
         for wd in words:
+            # a new caption starts at every cut, after a pause, and after a sentence end
+            if cur and (wd[1] - cur[-1][2] > 0.35 or cur[-1][0].endswith((".", "?", "!"))
+                        or any(cur[-1][1] < c <= wd[1] + 0.01 for c in cuts)):
+                groups.append(cur)
+                cur = []
             if _norm(wd[0]) in emph:
                 if cur:
                     groups.append(cur)
@@ -427,7 +512,7 @@ def build_events(cap: CaptionStyle, words: list[tuple[str, float, float]], overl
                 return Block(tuple(tokens), size, p["bold"], p["outline"], cap.outline_color, p["shadow"], p["box"],
                              pos, margin, int(w * 0.84))
 
-            per_word = p["karaoke"] or anim in ("highlight_box", "word_reveal")
+            per_word = p["karaoke"] or anim in ("highlight_box", "word_reveal", "pill_reveal")
             if per_word:
                 for wi, (_, ws, _) in enumerate(g):
                     start = g[0][1] if wi == 0 else ws
@@ -436,7 +521,10 @@ def build_events(cap: CaptionStyle, words: list[tuple[str, float, float]], overl
                         continue
                     toks = []
                     for k, tx in enumerate(texts):
-                        if anim == "highlight_box":
+                        if anim == "pill_reveal":
+                            toks.append(_tok(tx, "#111111" if k == wi else cap.primary_color, k <= wi,
+                                             "#FFFFFF" if k == wi else ""))
+                        elif anim == "highlight_box":
                             toks.append(_tok(tx, "#111111" if k == wi else cap.primary_color, True, hl if k == wi else ""))
                         elif anim == "word_reveal":
                             toks.append(_tok(tx, hl if k == wi else cap.primary_color, k <= wi))
@@ -453,12 +541,13 @@ def build_events(cap: CaptionStyle, words: list[tuple[str, float, float]], overl
 
 
 def build_overlay(cap: CaptionStyle, words: list[tuple[str, float, float]], overlays: list[dict], w: int, h: int,
-                  burn_captions: bool, duration: float, out_dir: Path, cta: dict | None = None
+                  burn_captions: bool, duration: float, out_dir: Path, cta: dict | None = None,
+                  callouts: list[dict] | None = None, breaks: list[float] | None = None
                   ) -> tuple[Path | None, list[tuple[float, str, float]]]:
     """Write the text layer as PNG states + an ffconcat list.
 
     Returns (list path or None if nothing to draw, sound-effect cues)."""
-    events, cues = build_events(cap, words, overlays, w, h, burn_captions, cta)
+    events, cues = build_events(cap, words, overlays, w, h, burn_captions, cta, callouts, breaks)
     events = [e for e in events if e.a < duration]
     if not events:
         return None, cues
@@ -487,6 +576,9 @@ def build_overlay(cap: CaptionStyle, words: list[tuple[str, float, float]], over
         if key not in files:
             frame = Image.new("RGBA", (w, h), (0, 0, 0, 0))
             for blk, scale, alpha, dx, dy, rot in states:
+                if isinstance(blk, Callout):
+                    _draw_callout(frame, blk, scale)
+                    continue
                 if blk not in block_cache:
                     block_cache[blk] = _draw_block(blk)
                 _place(frame, block_cache[blk].copy(), blk, scale, alpha, dx, dy, rot)

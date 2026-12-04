@@ -247,6 +247,111 @@ def _seg_filter(seg: Segment, src_w: int, src_h: int, out_w: int, out_h: int, fp
     return ",".join(f)
 
 
+def map_point(seg: Segment, src_w: int, src_h: int, out_w: int, out_h: int, x: float, y: float) -> tuple[int, int]:
+    """A point given as a fraction of the SOURCE frame -> output pixels, through the segment's crop/zoom."""
+    z = max(1.0, seg.zoom)
+    px, py = x * src_w, y * src_h
+    if seg.reframe == "blur_fill" and abs(src_w / src_h - out_w / out_h) > 0.05:
+        zw, zh = src_w / z, src_h / z
+        x0 = min(max(seg.zoom_center_x * src_w - zw / 2, 0), src_w - zw)
+        y0 = min(max(seg.zoom_center_y * src_h - zh / 2, 0), src_h - zh)
+        sc = min(out_w / zw, out_h / zh)
+        ox, oy = (out_w - zw * sc) / 2, (out_h - zh * sc) / 2
+        qx, qy = ox + (px - x0) * sc, oy + (py - y0) * sc
+    else:
+        if src_w / src_h > out_w / out_h:
+            cw, ch = src_h * out_w / out_h, src_h
+        else:
+            cw, ch = src_w, src_w * out_h / out_w
+        zw, zh = cw / z, ch / z
+        x0 = min(max(seg.zoom_center_x * src_w - zw / 2, 0), src_w - zw)
+        y0 = min(max(seg.zoom_center_y * src_h - zh / 2, 0), src_h - zh)
+        qx, qy = (px - x0) / zw * out_w, (py - y0) / zh * out_h
+    # keep the dot on screen even if the subject point was cropped away
+    return int(min(max(qx, out_w * 0.12), out_w * 0.88)), int(min(max(qy, out_h * 0.18), out_h * 0.85))
+
+
+def render_end_card(last_clip: Path, card, logo: Path | None, out: Path, out_w: int, out_h: int, fps: float,
+                    enc: Encoding) -> float:
+    """Brand end card: the last frame blurs out while logo, brand name and CTA fade in, then holds."""
+    from PIL import Image, ImageDraw, ImageFilter
+
+    from .captions import _font
+
+    work = out.parent / "endcard"
+    work.mkdir(exist_ok=True)
+    last_png = work / "last.png"
+    media.run(["ffmpeg", "-v", "error", "-y", "-sseof", "-0.2", "-i", str(last_clip), "-frames:v", "1",
+               "-vf", f"scale={out_w}:{out_h}", "-update", "1", str(last_png)])
+    base = Image.open(last_png).convert("RGB").resize((out_w, out_h))
+    blur_r = max(6, out_w // 28)
+    full_blur = Image.blend(base.filter(ImageFilter.GaussianBlur(blur_r)), Image.new("RGB", base.size, (0, 0, 0)), 0.22)
+
+    # foreground (logo + texts) on a transparent layer
+    fg = Image.new("RGBA", (out_w, out_h), (0, 0, 0, 0))
+    d = ImageDraw.Draw(fg)
+    y = int(out_h * 0.36)
+    if logo is not None and logo.exists():
+        try:
+            diam = int(out_w * 0.24)
+            lg = Image.open(logo).convert("RGBA")
+            lg.thumbnail((int(diam * 0.78), int(diam * 0.78)), Image.LANCZOS)
+            circ = Image.new("RGBA", (diam, diam), (0, 0, 0, 0))
+            ImageDraw.Draw(circ).ellipse([0, 0, diam - 1, diam - 1], fill=(255, 255, 255, 255))
+            circ.alpha_composite(lg, ((diam - lg.width) // 2, (diam - lg.height) // 2))
+            fg.alpha_composite(circ, ((out_w - diam) // 2, y - diam // 2))
+            y += diam // 2 + int(out_h * 0.045)
+        except OSError:
+            log.warning("logo unreadable: %s", logo)
+    else:
+        y = int(out_h * 0.44)
+
+    def centred(text: str, size: int, bold: bool, yy: int, alpha: int = 255) -> int:
+        f = _font(size, bold, text)
+        while f.getlength(text) > out_w * 0.88 and size > 10:
+            size = int(size * 0.92)
+            f = _font(size, bold, text)
+        tw = f.getlength(text)
+        d.text(((out_w - tw) / 2 + 2, yy + 3), text, font=f, fill=(0, 0, 0, 90))
+        d.text(((out_w - tw) / 2, yy), text, font=f, fill=(255, 255, 255, alpha))
+        a, b = f.getmetrics()
+        return yy + a + b
+
+    if card.title:
+        y = centred(card.title, int(out_h * 0.052), True, y) + int(out_h * 0.008)
+    if card.subtitle:
+        y = centred(card.subtitle, int(out_h * 0.026), False, y) + int(out_h * 0.025)
+    if card.small:
+        y = centred(card.small, int(out_h * 0.019), False, y, 220)
+
+    secs = min(max(card.seconds, 1.5), 3.0)
+    n = max(4, int(round(0.45 * fps)))
+    lines = ["ffconcat version 1.0"]
+    for i in range(n):
+        k = (i + 1) / n
+        fr = Image.blend(base, full_blur, k) if k < 1 else full_blur
+        fr = fr.convert("RGBA")
+        if k > 0.35:
+            a = min(1.0, (k - 0.35) / 0.65)
+            layer = fg.copy()
+            layer.putalpha(layer.getchannel("A").point(lambda v: int(v * a)))
+            fr.alpha_composite(layer)
+        name = f"t_{i:03d}.png"
+        fr.convert("RGB").save(work / name, compress_level=2)
+        lines += [f"file '{name}'", f"duration {1 / fps:.5f}"]
+    final = full_blur.convert("RGBA")
+    final.alpha_composite(fg)
+    final.convert("RGB").save(work / "card.png", compress_level=2)
+    lines += ["file 'card.png'", f"duration {max(secs - n / fps, 0.5):.4f}", "file 'card.png'"]
+    (work / "card.ffconcat").write_text("\n".join(lines) + "\n")
+    media.run(["ffmpeg", "-v", "error", "-y", "-f", "concat", "-safe", "0", "-i", str(work / "card.ffconcat"),
+               "-f", "lavfi", "-t", f"{secs:.3f}", "-i", "anullsrc=r=48000:cl=stereo",
+               "-filter_complex", f"[0:v]fps={fps:.3f},scale={out_w}:{out_h},setsar=1,format={enc.pix_fmt}[v]",
+               "-map", "[v]", "-map", "1:a", "-t", f"{secs:.3f}", *enc.args(final=False),
+               "-c:a", "pcm_s16le", "-ar", "48000", str(out)])
+    return media.probe(out).duration
+
+
 def _atempo(speed: float) -> str:
     parts, s = [], speed
     while s > 2.0:
@@ -348,7 +453,8 @@ def transition_cues(timeline: list[dict], script: EditScript) -> list[tuple[floa
 
 
 # ----------------------------------------------------------------------------------- main
-def render(script: EditScript, bundle: AnalysisBundle, work: Path, music: Path | None = None) -> RenderResult:
+def render(script: EditScript, bundle: AnalysisBundle, work: Path, music: Path | None = None,
+           logo: Path | None = None) -> RenderResult:
     work.mkdir(parents=True, exist_ok=True)
     out_w, out_h = output_size(script, bundle)
     fps = script.fps
@@ -400,6 +506,21 @@ def render(script: EditScript, bundle: AnalysisBundle, work: Path, music: Path |
         t += d
     if not parts:
         raise media.MediaError("script produced no renderable segments")
+    t_content = t
+    card_file = None
+    if script.end_card.title.strip() or script.end_card.subtitle.strip():
+        card_file = work / "seg_endcard.mov"
+        try:
+            cd = render_end_card(parts[-1], script.end_card, logo, card_file, out_w, out_h, fps, enc)
+            parts.append(card_file)
+            timeline.append({"segment": "end_card", "file": card_file.name, "source": "end_card", "src_start": 0,
+                             "src_end": cd, "speed": 1.0, "out_start": round(t, 3), "out_end": round(t + cd, 3),
+                             "role": "end_card", "transition_in": "cut", "camera_move": "none", "shake": False,
+                             "reframe": "crop", "text": "", "text_style": {}})
+            t += cd
+        except (media.MediaError, OSError) as e:
+            warnings.append(f"End card skipped: {e}")
+            card_file = None
 
     concat_list = work / "concat.txt"
     concat_list.write_text("".join(f"file '{p.name}'\n" for p in parts))
@@ -422,14 +543,31 @@ def render(script: EditScript, bundle: AnalysisBundle, work: Path, music: Path |
                 for tl in timeline if tl["text"]]
     cta = None
     if script.cta_card.strip():
-        cta_len = min(2.8, max(1.2, t * 0.25))
-        cta = {"text": script.cta_card.strip()[:40], "a": max(0.0, t - cta_len), "b": t}
+        cta_len = min(2.8, max(1.2, t_content * 0.25))
+        cta = {"text": script.cta_card.strip()[:40], "a": max(0.0, t_content - cta_len), "b": t_content}
+    # pointer callouts: consecutive segments with the same label share one animated callout
+    callouts: list[dict] = []
+    for tl, seg in zip(timeline, used):
+        label = (seg.callout or "").strip()
+        if not label:
+            continue
+        if callouts and callouts[-1]["text"] == label and abs(callouts[-1]["b"] - tl["out_start"]) < 0.05:
+            callouts[-1]["b"] = tl["out_end"]
+            continue
+        if seg.source.startswith("raw:"):
+            v = bundle.raw[int(seg.source.split(":")[1])]
+            ax, ay = map_point(seg, v.tech.width, v.tech.height, out_w, out_h, seg.callout_x, seg.callout_y)
+        else:
+            ax, ay = int(out_w * seg.callout_x), int(out_h * seg.callout_y)
+        callouts.append({"text": label, "a": tl["out_start"], "b": tl["out_end"], "ax": ax, "ay": ay})
     text_layer, cues = build_overlay(script.captions, words, overlays, out_w, out_h, script.burn_captions, t,
-                                     work / "text", cta)
+                                     work / "text", cta, callouts, breaks=[tl["out_start"] for tl in timeline[1:]])
     cues += transition_cues(timeline, script)
     sfx_track = audio_fx.build_sfx_track(cues, t, work / "sfx.wav") if cues else None
 
     cut_times = [tl["out_start"] for tl in timeline[1:]]
+    if card_file is not None:
+        cut_times = cut_times[:-1]
     music, music_credit, mwarn = pick_music(script, bundle, work, music, t, cut_times)
     warnings += mwarn
 
@@ -464,8 +602,13 @@ def render(script: EditScript, bundle: AnalysisBundle, work: Path, music: Path |
         # music bed rendered with a deterministic ducking curve relative to the voice level: it sits
         # `music_volume_db` under the voice while someone speaks and rises 7 dB between phrases
         under = max(-15.0, min(-6.0, script.music_volume_db))
+        outro_at = None
+        if script.music_outro_swell and speech:
+            outro_at = speech[-1][1] + 0.25
+            if t - outro_at < 0.8:
+                outro_at = None
         bed, mix_info = audio_fx.build_music_bed(music, t, speech, under, min(under + 7.0, -2.0),
-                                                 work / "music_bed.wav")
+                                                 work / "music_bed.wav", outro_at=outro_at)
         if music_credit is not None:
             music_credit = {**music_credit, "mix": mix_info}
         cmd += ["-i", str(bed.resolve())]

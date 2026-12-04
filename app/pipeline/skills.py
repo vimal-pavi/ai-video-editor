@@ -1,6 +1,6 @@
 """The editing-skills catalog.
 
-Twenty techniques that the most-used Claude video skills and pro short-form editors rely on, each mapped to
+Twenty-four techniques that the most-used Claude video skills and pro short-form editors rely on, each mapped to
 something this engine actually executes. The director receives this catalog, picks the skills that fit the
 video, applies them through the EditScript fields listed under `how`, and records them in `skills_used`.
 
@@ -74,6 +74,23 @@ SKILLS: list[dict] = [
     {"id": "color_fidelity", "name": "Colour & detail preservation",
      "what": "Keep the source's colour, contrast and HDR; never a softer or duller result.",
      "how": "automatic (look stays neutral unless the user asks)", "when": "always"},
+    {"id": "payoff_ending", "name": "Story arc with the payoff kept intact",
+     "what": "Find the emotional payoff (the hug, the laugh, 'my best book') by watching the whole clip and end the "
+             "story on it, uncut, right before the brand card.",
+     "how": "raw_footage[].moments (score 8+ must be used; the top payoff is the last story beat)",
+     "when": "testimonials, reactions, UGC, any story"},
+    {"id": "pointer_callouts", "name": "Pointer callouts",
+     "what": "2-4 word benefit label in a translucent pill with a thin line to a dot on the subject.",
+     "how": "segment.callout + callout_x/callout_y (subject point in the source frame)",
+     "when": "product and feature moments, 2-4 per video"},
+    {"id": "brand_end_card", "name": "Brand end card",
+     "what": "Last frame blurs out, logo + brand + 'Create yours at site.com' fade in while the music swells.",
+     "how": "end_card.title/subtitle/small (+ the user's logo upload); music_outro_swell",
+     "when": "any brand, product or website"},
+    {"id": "ugc_clean_style", "name": "Clean UGC testimonial style",
+     "what": "Sentence-case captions that appear word by word with the current word in a white pill; no shakes, "
+             "whips or cartoon sounds, so the real moment carries the ad.",
+     "how": "captions.vibe 'ugc' + preset 'pill_clean'", "when": "testimonials, unboxings, kids/family, reviews"},
     {"id": "loudness_master", "name": "Platform loudness mastering",
      "what": "Mix voice, music and SFX and master to -14 LUFS / -1 dBTP like the platforms expect.",
      "how": "automatic", "when": "always"},

@@ -23,6 +23,7 @@ WEB = config.ROOT / "web"
 
 VIDEO_EXT = {".mp4", ".mov", ".m4v", ".mkv", ".webm", ".avi"}
 AUDIO_EXT = {".mp3", ".wav", ".m4a", ".aac", ".ogg"}
+IMAGE_EXT = {".png", ".jpg", ".jpeg", ".webp"}
 
 
 def _safe_name(name: str) -> str:
@@ -53,6 +54,7 @@ async def create_project(
     raw: list[UploadFile] = File(...),
     references: list[UploadFile] | None = File(None),
     music: UploadFile | None = File(None),
+    logo: UploadFile | None = File(None),
 ):
     if not raw:
         raise HTTPException(400, "Upload at least one raw footage file")
@@ -64,6 +66,8 @@ async def create_project(
                  for i, u in enumerate(references or []) if u.filename]
     if music and music.filename:
         await _store(music, inputs / f"music{Path(music.filename).suffix.lower()}", AUDIO_EXT)
+    if logo and logo.filename:
+        await _store(logo, inputs / f"logo{Path(logo.filename).suffix.lower()}", IMAGE_EXT)
     links = [l.strip() for l in re.split(r"[\s,]+", reference_links) if l.strip().startswith("http")]
     orchestrator.save(pid, {"id": pid, "created_at": time.time(), "status": "queued", "stage": "queued",
                             "message": "Queued", "brief_text": brief.strip(), "raw_files": raw_files,

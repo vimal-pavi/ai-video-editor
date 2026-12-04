@@ -132,6 +132,10 @@ def _iterate(pid: str, bundle: AnalysisBundle, previous: EditScript | None, user
         caps = renderer.capabilities(user_music=_music(work) is not None)
         script = director.write_script(bundle, previous=previous, report=report, user_feedback=user_feedback,
                                        capabilities=caps)
+        mode = director.last_mode()
+        if mode["mode"] != "claude":
+            log_event(pid, f"Iteration {n}: Claude director unavailable ({mode['reason']}); the offline director "
+                           f"made this version and can only follow simple notes")
         if previous is not None and k > 0 and script.model_dump(exclude={"version", "director_notes"}) == \
                 previous.model_dump(exclude={"version", "director_notes"}):
             log_event(pid, "Director has no further changes to make; stopping iterations")
@@ -141,16 +145,19 @@ def _iterate(pid: str, bundle: AnalysisBundle, previous: EditScript | None, user
         (it_dir / "script.json").write_text(script.model_dump_json(indent=2))
         update(pid, stage="rendering")
         log_event(pid, f"Iteration {n}: rendering {len(script.segments)} segments")
-        result = renderer.render(script, bundle, it_dir, music=_music(work))
+        result = renderer.render(script, bundle, it_dir, music=_music(work), logo=_logo(work))
         update(pid, stage="evaluating")
         log_event(pid, f"Iteration {n}: running guardrails and graders")
-        report = evals.evaluate(n, result, script, bundle, it_dir, caps)
+        report = evals.evaluate(n, result, script, bundle, it_dir, caps,
+                                user_notes=(user_feedback or [])[-1:] if user_feedback else None)
         (it_dir / "eval.json").write_text(report.model_dump_json(indent=2))
         entry = {"n": n, "score": report.overall, "guardrails_passed": report.guardrails_passed,
                  "summary": report.summary, "video": str(result.path.relative_to(work)),
                  "duration": result.duration, "size": f"{result.width}x{result.height}", "fps": result.fps,
                  "warnings": result.warnings, "feedback_round": len(user_feedback or []),
-                 "music_credit": result.music_credit}
+                 "music_credit": result.music_credit, "director": mode,
+                 "notes": (user_feedback or [None])[-1] if user_feedback else None,
+                 "feedback_applied": [f.model_dump() for f in script.feedback_applied]}
         history.append(entry)
         update(pid, iterations=history)
         log_event(pid, f"Iteration {n}: score {report.overall:.1f} ({report.summary})")
@@ -193,13 +200,19 @@ def _revise(pid: str, feedback: str, rating: int | None, base_iteration: int | N
         keep = set(suggestions)
         rep = rep.model_copy(update={"checks": [c for c in rep.checks if c.passed or c.name in keep]})
     # this round's notes first; earlier notes stay in the list so nothing the user asked for is forgotten
-    _iterate(pid, bundle, previous=prev, user_feedback=fb, start_report=rep)
+    # the last entry is always THIS round's notes ("" when the user typed none), earlier entries stay as context
+    _iterate(pid, bundle, previous=prev, user_feedback=fb if feedback else fb + [""], start_report=rep)
 
 
 def rate(pid: str, rating: int) -> None:
     d = load(pid)
     update(pid, ratings=d.get("ratings", []) + [rating])
     _pool.submit(_safe, _learn, pid)
+
+
+def _logo(work: Path) -> Path | None:
+    m = list((work / "inputs").glob("logo.*"))
+    return m[0] if m else None
 
 
 def _music(work: Path) -> Path | None:

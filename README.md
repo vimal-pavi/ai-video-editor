@@ -9,7 +9,15 @@ Upload raw footage, reference videos you love, and a description of the video yo
 5. **You review it.** The page shows the version, the grader's suggested fixes as checkboxes, and a notes box. Click **Make improved version** to run another round (your notes + the ticked suggestions), or **Approve**. You can look at and branch from any earlier version.
 6. On approval, a coach agent learns from the project so the next one starts better.
 
-Every edit gets: background music that dips under speech (the reference video's music when it is music, your upload, stock music, or an original generated track), motion-graphics captions with varied animations and sound effects picked by the video's vibe, and a catalogue of 20 editing skills (`app/pipeline/skills.py`) the director chooses from. The source's colour, contrast and HDR are preserved; intermediates are near-lossless and there is a single final encode.
+Every edit gets: background music that dips under speech (the reference video's music when it is music, your upload, stock music, or an original generated track), motion-graphics captions with varied animations and sound effects picked by the video's vibe, and a catalogue of 24 editing skills (`app/pipeline/skills.py`) the director chooses from.
+
+Story and brand (learned from a top-tier UGC ad edit):
+- **Key moments**: the analysis watches the whole clip (a frame every ~1.5-2 s plus the timed transcript) and lists the hook, product and payoff moments. The strongest payoff (e.g. a child hugging the product and saying "my best book") is always kept, uncut, as the last story beat; a check fails any version that drops it.
+- **Pointer callouts**: 2-4 word benefit labels pinned to the subject with a line and dot.
+- **Brand end card**: the last frame blurs out while your logo (optional upload), brand and "Create yours at yoursite.com" fade in and the music swells.
+- **Clean UGC style** for testimonials/kids/unboxings: sentence-case captions that appear as spoken with the current word in a white pill, no shakes or cartoon sounds.
+
+Your notes always come first: they are the top of the director's prompt, the director must record what it changed for each note, a check fails any version that skipped one, and the page shows "What changed for your notes" plus whether Claude or the offline fallback made the version. The source's colour, contrast and HDR are preserved; intermediates are near-lossless and there is a single final encode.
 
 The full design is in [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
 

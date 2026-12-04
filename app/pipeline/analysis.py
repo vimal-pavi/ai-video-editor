@@ -19,7 +19,7 @@ import numpy as np
 from pydantic import BaseModel
 
 from .. import config, llm, media, providers
-from ..models import (AnalysisBundle, AudioAnalysis, EditingBrief, GapAnalysis, Shot, ShotSemantics,
+from ..models import (AnalysisBundle, AudioAnalysis, EditingBrief, GapAnalysis, Moment, Shot, ShotSemantics,
                       StyleAnalysis, VideoAnalysis)
 from .learning import playbook_text
 
@@ -179,6 +179,103 @@ def _heuristic_summary(va: VideoAnalysis) -> str:
             f"Speech ratio {va.audio.speech_ratio:.0%}, loudness {va.audio.integrated_lufs} LUFS.")
 
 
+# ----------------------------------------------------------------------------------- moment layer
+MOMENTS_SYSTEM = """You are the story editor of a top short-form ad studio. You get frames sampled every few seconds
+across the WHOLE raw clip (with timestamps) and the timed transcript. Find the moments an editor must not miss:
+- payoff: the emotional or satisfying climax (a hug, a laugh, a reveal, "my best book", "it worked!"),
+  usually what the video should END on;
+- hook: the most scroll-stopping opener (a surprising line, a striking visual, a strong claim);
+- product_hero: the product clearly shown to camera / in use;
+- emotional_peak / reaction: genuine smiles, excitement, surprise;
+- intro (who/what), detail (close-ups that prove the product), cta.
+Give each moment exact start/end seconds that include the full spoken phrase and the whole gesture (do not cut a
+hug or a sentence short), a 0-10 score of how much the edit loses without it, the exact quote spoken, and where
+the main subject is in the frame (subject_x/subject_y, 0-1) so graphics can point at it. Return 4-14 moments,
+chronological. Be concrete: describe what is SEEN and HEARD."""
+
+
+class _MomentsOut(BaseModel):
+    moments: list[Moment]
+
+
+_PAYOFF_WORDS = ("best", "love", "favourite", "favorite", "amazing", "wow", "awesome", "perfect", "beautiful",
+                 "thank", "happy", "so good", "incredible", "obsessed", "worth", "finally", "my own")
+
+
+def _phrases(va: VideoAnalysis, gap: float = 0.6) -> list[tuple[float, float, str]]:
+    out, cur = [], []
+    for w in va.audio.words:
+        if cur and (w.start - cur[-1].end > gap or cur[-1].word.endswith((".", "?", "!"))):
+            out.append((cur[0].start, cur[-1].end, " ".join(x.word for x in cur)))
+            cur = []
+        cur.append(w)
+    if cur:
+        out.append((cur[0].start, cur[-1].end, " ".join(x.word for x in cur)))
+    return out
+
+
+def heuristic_moments(va: VideoAnalysis) -> list[Moment]:
+    """Transcript-only fallback: emotional/superlative lines are payoffs (late ones score higher), the first line
+    is the intro, the punchiest early line is a hook candidate."""
+    ph = _phrases(va)
+    dur = max(va.tech.duration, 1e-6)
+    out: list[Moment] = []
+    for i, (a, b, text) in enumerate(ph):
+        low = text.lower()
+        hits = sum(k in low for k in _PAYOFF_WORDS)
+        if hits:
+            late = a / dur
+            out.append(Moment(start=max(0.0, a - 0.3), end=min(dur, b + 1.2), kind="payoff",
+                              score=min(10, 6 + hits + int(late > 0.6) * 2), description=f'says "{text}"',
+                              quote=text))
+        elif i == 0:
+            out.append(Moment(start=max(0.0, a - 0.2), end=min(dur, b + 0.3), kind="intro", score=6,
+                              description=f'opens with "{text}"', quote=text))
+    return out
+
+
+def _moment_frames(va: VideoAnalysis, frames_dir: Path, cap: int = 60) -> list[tuple[float, Path]]:
+    dur = va.tech.duration
+    step = max(1.5, dur / cap)
+    out_dir = frames_dir / f"moments_{Path(va.path).stem}"
+    out_dir.mkdir(parents=True, exist_ok=True)
+    for old in out_dir.glob("*.jpg"):
+        old.unlink()
+    media.run(["ffmpeg", "-v", "error", "-y", "-i", va.path, "-vf", f"fps=1/{step:.3f},scale=384:-2",
+               "-q:v", "5", str(out_dir / "m_%03d.jpg")], check=False)
+    files = sorted(out_dir.glob("m_*.jpg"))
+    return [(round(i * step, 2), f) for i, f in enumerate(files) if i * step < dur]
+
+
+def find_moments(va: VideoAnalysis, frames_dir: Path) -> VideoAnalysis:
+    """Watch the whole clip (a frame every ~1.5-2 s, not one per shot) and list the story moments."""
+    if not config.llm_enabled():
+        va.moments = heuristic_moments(va)
+        return va
+    frames = _moment_frames(va, frames_dir)
+    if not frames:
+        va.moments = heuristic_moments(va)
+        return va
+    content: list[dict] = []
+    for t, f in frames:
+        content.append({"type": "text", "text": f"t={t:.1f}s"})
+        content.append(llm.image_block(f))
+    lines = "\n".join(f"[{a:.2f}-{b:.2f}] {text}" for a, b, text in _phrases(va)) or "(no speech detected)"
+    content.append({"type": "text", "text": f"Clip length {va.tech.duration:.1f}s.\nTimed transcript:\n{lines}"})
+    try:
+        out = llm.structured(MOMENTS_SYSTEM, content, _MomentsOut, effort="medium")
+        dur = va.tech.duration
+        va.moments = sorted([m.model_copy(update={"start": max(0.0, min(m.start, dur)), "end": max(0.0, min(m.end, dur)),
+                                                  "score": max(0, min(10, m.score)),
+                                                  "subject_x": min(max(m.subject_x, 0.0), 1.0),
+                                                  "subject_y": min(max(m.subject_y, 0.0), 1.0)})
+                             for m in out.moments if m.end > m.start], key=lambda m: m.start)
+    except llm.LLMUnavailable as e:
+        log.warning("moment finder unavailable: %s", e)
+        va.moments = heuristic_moments(va)
+    return va
+
+
 # ----------------------------------------------------------------------------------- brief layer
 BRIEF_SYSTEM = """You translate a creator's request (verbatim text or voice transcript, possibly vague or very
 detailed) into precise video-editing parameters. Keep their verbatim wording. Fill every field you can infer
@@ -277,7 +374,9 @@ def run_analysis(raw_paths: list[Path], ref_paths: list[tuple[Path, str]], brief
         progress(f"Analyzing raw footage {i + 1}/{len(raw_paths)}: signals")
         va = analyze_signal(p, "raw", p.name, work / "frames", progress)
         progress(f"Analyzing raw footage {i + 1}/{len(raw_paths)}: visual understanding")
-        raws.append(add_semantics(va))
+        va = add_semantics(va)
+        progress(f"Analyzing raw footage {i + 1}/{len(raw_paths)}: finding the key moments (hook, payoff, product)")
+        raws.append(find_moments(va, work / "frames"))
     for i, (p, src) in enumerate(ref_paths):
         progress(f"Analyzing reference {i + 1}/{len(ref_paths)}")
         va = analyze_signal(p, "reference", src, work / "frames", progress)

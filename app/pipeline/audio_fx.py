@@ -481,13 +481,15 @@ def speech_regions_from_audio(path: Path, duration: float) -> list[tuple[float, 
 
 
 def duck_gain_db(duration: float, regions: list[tuple[float, float]], under_db: float, gap_db: float,
-                 rate: int = 100) -> np.ndarray:
+                 rate: int = 100, outro_at: float | None = None, outro_db: float = 0.0) -> np.ndarray:
     """Gain curve (dB, at `rate` Hz): `gap_db` between phrases, `under_db` while someone speaks.
     Dips 0.12 s before a phrase (fast), comes back 0.35 s after it (slow, no pumping on short gaps)."""
     n = int(duration * rate) + 2
     target = np.full(n, gap_db)
     for a, b in regions:
         target[max(0, int((a - 0.12) * rate)):min(n, int((b + 0.35) * rate) + 1)] = under_db
+    if outro_at is not None:  # after the last line the music takes over (payoff + end card)
+        target[max(0, int(outro_at * rate)):] = outro_db
     g = np.empty(n)
     cur = target[0]
     down, up = 1 - np.exp(-1 / (0.04 * rate)), 1 - np.exp(-1 / (0.25 * rate))
@@ -498,7 +500,8 @@ def duck_gain_db(duration: float, regions: list[tuple[float, float]], under_db: 
 
 
 def build_music_bed(music: Path, duration: float, regions: list[tuple[float, float]], under_db: float,
-                    gap_db: float, out: Path, voice_lufs: float = -16.0) -> tuple[Path, dict]:
+                    gap_db: float, out: Path, voice_lufs: float = -16.0,
+                    outro_at: float | None = None) -> tuple[Path, dict]:
     """Music looped to the video length, levelled to the voice's loudness, then ducked by a known amount.
     Levels are relative to the (loudness-normalised) voice, so `under_db=-10` means 10 dB under the voice."""
     lufs = loudness_lufs(music, duration, loop=True)
@@ -506,7 +509,7 @@ def build_music_bed(music: Path, duration: float, regions: list[tuple[float, flo
     base = (voice_lufs - lufs) if lufs is not None else 0.0
     base = min(base, 30.0)  # near-silent track: don't blow up the noise floor
     if regions:
-        g = duck_gain_db(duration, regions, under_db, gap_db)
+        g = duck_gain_db(duration, regions, under_db, gap_db, outro_at=outro_at)
         curve = np.interp(np.arange(len(x)) / SR, np.arange(len(g)) / 100, g)
     else:
         curve = np.zeros(len(x))  # no voice: music is the soundtrack
@@ -527,4 +530,4 @@ def build_music_bed(music: Path, duration: float, regions: list[tuple[float, flo
     sp = sum(b - a for a, b in regions)
     return out, {"music_lufs_in": lufs, "under_voice_db": round(under_db, 1) if regions else None,
                  "between_phrases_db": round(gap_db, 1) if regions else 0.0,
-                 "speech_seconds": round(sp, 1)}
+                 "speech_seconds": round(sp, 1), "outro_swell_at": round(outro_at, 2) if outro_at else None}

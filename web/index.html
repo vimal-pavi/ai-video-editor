@@ -43,6 +43,10 @@
         <details><summary>Add background music (optional)</summary>
           <input type="file" name="music" accept="audio/*">
         </details>
+        <details><summary>Add your logo for the end card (optional)</summary>
+          <input type="file" name="logo" accept="image/png,image/jpeg,image/webp">
+          <p class="hint">Mention your brand or website in the description (e.g. "end with: Create yours at mybrand.com") and the video ends on a branded card.</p>
+        </details>
       </div>
       <button type="submit" id="go" class="primary">Create my video</button>
       <div id="upload-progress" class="hidden"><div class="bar"><div id="upload-bar"></div></div><span id="upload-text"></span></div>
@@ -68,6 +72,8 @@
             <span id="score" class="pill"></span>
           </div>
           <p id="music" class="hint"></p>
+          <p id="director" class="hint"></p>
+          <div id="notes-applied" class="hidden"><p><b>What changed for your notes</b></p><ul id="notes-list" class="sugg"></ul></div>
         </div>
         <div id="feedback-card" class="card hidden">
           <h2>Your review</h2>

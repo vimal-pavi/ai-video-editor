@@ -240,12 +240,89 @@ measurable in the output, never the intent. Score each criterion 0-100 (90+ = wo
 Criteria: every explicit requirement (one score each, criterion = the requirement text), plus
 "hook_strength", "reference_style_match", "caption_style_and_readability", "story_coherence",
 "visual_consistency" (generated/added material must not look higher or lower quality than the footage),
-"professional_polish". For anything below 90 give a precise fix the editor can execute
+"professional_polish", "payoff_and_story_arc" (does the cut include and end on the emotional payoff listed in
+key_moments_from_analysis?). If client_notes_for_this_version is present, add one criterion per note, named
+"note: <the note>", scoring whether the OUTPUT visibly does what the client asked. For anything below 90 give a precise fix the editor can execute
 (timestamps, what to change, by how much), using only what `render_engine_capabilities` can do."""
 
 
+def covered_fraction(result: RenderResult, source: str, a: float, b: float) -> float:
+    """How much of the source range [a, b] ended up in the output."""
+    got = 0.0
+    for t in result.timeline:
+        if t["source"] != source:
+            continue
+        got += max(0.0, min(b, t["src_end"]) - max(a, t["src_start"]))
+    return got / max(b - a, 1e-6)
+
+
+def story_graders(result: RenderResult, script: EditScript, bundle: AnalysisBundle) -> list[CheckResult]:
+    """The moments the analysis flagged as must-haves (payoff, product hero, 8+/10) are in the cut, and the
+    payoff closes the story."""
+    must = [(f"raw:{i}", m) for i, v in enumerate(bundle.raw) for m in v.moments if m.score >= 8]
+    if not must:
+        return []
+    missing, have = [], []
+    for src, m in must:
+        cov = covered_fraction(result, src, m.start, m.end)
+        (have if cov >= 0.7 else missing).append((src, m, cov))
+    score = 100 * len(have) / len(must)
+    detail = "; ".join(f"{'OK' if (s, m, c) in have else 'MISSING'} {m.kind} {m.start:.1f}-{m.end:.1f}s "
+                       f"'{m.description[:60]}' ({c:.0%} used)" for s, m, c in have + missing)
+    fix = ""
+    if missing:
+        fix = "Put these must-have moments in the cut, uncut: " + "; ".join(
+            f"{s} {m.start:.2f}-{m.end:.2f}s ({m.kind}: {m.description[:70]})" for s, m, _ in missing)
+    checks = [CheckResult(name="key_moments_included", kind="grader", weight=3.0, passed=not missing, score=score,
+                          detail=detail, fix=fix)]
+    payoffs = [(s, m) for s, m in must if m.kind in ("payoff", "emotional_peak")]
+    content = [t for t in result.timeline if t["source"].startswith("raw:")]
+    if payoffs and content:
+        s, m = max(payoffs, key=lambda x: x[1].score)
+        last_two = content[-2:]
+        ok = any(t["source"] == s and t["src_end"] > m.start and t["src_start"] < m.end for t in last_two)
+        checks.append(CheckResult(name="ends_on_payoff", kind="grader", weight=1.5, passed=ok,
+                                  score=100 if ok else 40,
+                                  detail=f"payoff '{m.description[:60]}' {'closes' if ok else 'does not close'} the story",
+                                  fix=f"End the story on the payoff {s} {m.start:.2f}-{m.end:.2f}s, then the end card."))
+    return checks
+
+
+def _words(t: str) -> set[str]:
+    import re
+    stop = {"the", "a", "an", "and", "to", "of", "it", "is", "in", "on", "for", "make", "more", "be", "this", "that",
+            "with", "i", "you", "please", "can", "should", "want"}
+    return {w for w in re.findall(r"[a-z0-9']+", t.lower()) if w not in stop and len(w) > 2}
+
+
+def notes_graders(script: EditScript, user_notes: list[str] | None) -> list[CheckResult]:
+    """Every request in the user's latest notes has a concrete change recorded in the script."""
+    if not user_notes or not user_notes[-1].strip():
+        return []
+    from .director import split_notes
+
+    notes = split_notes(user_notes[-1])
+    applied = script.feedback_applied
+    unmet = []
+    for n in notes:
+        nw = _words(n)
+        hit = next((f for f in applied if f.change.strip() and len(f.change.strip()) > 8
+                    and not f.change.lower().startswith(("not ", "could not", "cannot", "kept"))
+                    and (len(nw & _words(f.note)) >= max(1, min(2, len(nw) // 2)) or n.lower() in f.note.lower())),
+                   None)
+        if hit is None:
+            unmet.append(n)
+    score = 100 * (len(notes) - len(unmet)) / max(len(notes), 1)
+    return [CheckResult(name="your_notes_applied", kind="grader", weight=4.0, passed=not unmet, score=score,
+                        detail=("All your notes were acted on: " + " | ".join(
+                            f"{f.note} -> {f.change}" for f in applied)) if not unmet else
+                        "Not acted on: " + "; ".join(unmet),
+                        fix=("Do these client requests literally and record each in feedback_applied: "
+                             + "; ".join(unmet)) if unmet else "")]
+
+
 def ai_graders(result: RenderResult, script: EditScript, bundle: AnalysisBundle, frames_dir: Path,
-               capabilities: dict | None = None) -> list[CheckResult]:
+               capabilities: dict | None = None, user_notes: list[str] | None = None) -> list[CheckResult]:
     if not config.llm_enabled():
         return []
     # extra frames just after every cut, so short transitions (flash, zoom punch) and text pop-ins are visible
@@ -264,7 +341,11 @@ def ai_graders(result: RenderResult, script: EditScript, bundle: AnalysisBundle,
                                                                      "render_warnings": result.warnings},
         "references": [{"summary": r.summary, "style": r.style.model_dump()} for r in bundle.references],
         "render_engine_capabilities": capabilities or {},
+        "key_moments_from_analysis": [m.model_dump() for v in bundle.raw for m in v.moments if m.score >= 7],
     }
+    if user_notes:
+        from .director import split_notes
+        ctx["client_notes_for_this_version"] = split_notes(user_notes[-1])
     content.append({"type": "text", "text": f"Context:\n{json.dumps(ctx, default=str)}\n\nGrader lessons:\n"
                                             f"{playbook_text('grader')}"})
     try:
@@ -273,14 +354,16 @@ def ai_graders(result: RenderResult, script: EditScript, bundle: AnalysisBundle,
         log.warning("AI grader unavailable: %s", e)
         return []
     return [CheckResult(name=s.criterion, kind="grader", passed=s.score >= config.PASS_THRESHOLD, score=s.score,
-                        weight=2.0 if s.criterion in bundle.brief.explicit_requirements else 1.0,
+                        weight=3.0 if s.criterion.lower().startswith("note:") else
+                        2.0 if s.criterion in bundle.brief.explicit_requirements else 1.0,
                         detail=s.evidence, fix=s.fix) for s in out.scores]
 
 
 def evaluate(iteration: int, result: RenderResult, script: EditScript, bundle: AnalysisBundle, work: Path,
-             capabilities: dict | None = None) -> EvalReport:
+             capabilities: dict | None = None, user_notes: list[str] | None = None) -> EvalReport:
     checks = guardrails(result, script, bundle) + deterministic_graders(result, script, bundle) \
-        + ai_graders(result, script, bundle, work / "eval_frames", capabilities)
+        + story_graders(result, script, bundle) + notes_graders(script, user_notes) \
+        + ai_graders(result, script, bundle, work / "eval_frames", capabilities, user_notes)
     graders = [c for c in checks if c.kind == "grader"]
     overall = sum(c.score * c.weight for c in graders) / max(sum(c.weight for c in graders), 1e-6)
     g_ok = all(c.passed for c in checks if c.kind == "guardrail")

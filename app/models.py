@@ -121,6 +121,22 @@ class StyleAnalysis(BaseModel):
     vibe: str = ""
 
 
+MomentKind = Literal["hook", "payoff", "emotional_peak", "product_hero", "reaction", "intro", "detail", "cta",
+                     "other"]
+
+
+class Moment(BaseModel):
+    """A story-relevant moment found by watching the footage densely (not just one frame per shot)."""
+    start: float
+    end: float
+    kind: MomentKind
+    score: int = Field(description="0-10: how much the edit loses if this moment is cut")
+    description: str = Field(description="what is seen and heard, e.g. 'girl hugs the book, says my best book'")
+    quote: str = Field("", description="exact words spoken in this moment, if any")
+    subject_x: float = Field(0.5, description="where the main subject is, 0=left 1=right of the source frame")
+    subject_y: float = Field(0.5, description="where the main subject is, 0=top 1=bottom of the source frame")
+
+
 class VideoAnalysis(BaseModel):
     kind: Literal["raw", "reference"]
     source: str  # filename or URL
@@ -131,6 +147,7 @@ class VideoAnalysis(BaseModel):
     audio: AudioAnalysis
     style: StyleAnalysis
     summary: str = ""  # one-paragraph natural-language understanding of the video
+    moments: list[Moment] = []  # dense, story-level moments (hook, payoff, product hero...)
     black_segments: list[tuple[float, float]] = []
     frozen_segments: list[tuple[float, float]] = []
 
@@ -176,13 +193,14 @@ class AnalysisBundle(BaseModel):
 
 # --------------------------------------------------------------------------- Step 2: director's script
 
-CaptionPreset = Literal["bold_pop", "clean_minimal", "karaoke_highlight", "beauty_soft", "edu_boxed", "none"]
+CaptionPreset = Literal["bold_pop", "clean_minimal", "karaoke_highlight", "beauty_soft", "edu_boxed", "pill_clean",
+                        "none"]
 Transition = Literal["cut", "fade", "flash", "zoom_punch", "whip"]
 # Motion-graphics animations for captions and headlines (see pipeline/captions.py)
-TextAnimation = Literal["pop_bounce", "slide_up", "drop_in", "zoom_slam", "wiggle", "fade_rise", "word_reveal",
+TextAnimation = Literal["pill_reveal", "pop_bounce", "slide_up", "drop_in", "zoom_slam", "wiggle", "fade_rise", "word_reveal",
                         "highlight_box", "shake", "pop", "fade", "none"]
 CameraMove = Literal["none", "push_in", "pull_out", "pan_left", "pan_right"]
-Vibe = Literal["fun", "hype", "clean", "luxury", "educational", "emotional"]
+Vibe = Literal["fun", "hype", "clean", "luxury", "educational", "emotional", "ugc"]
 
 
 class Look(BaseModel):
@@ -241,6 +259,10 @@ class Segment(BaseModel):
                             "(no crop, no upscale loss) for landscape footage in a vertical video")
     replace_background: bool = Field(False, description="apply the script's background_replacement to this segment "
                                                         "(segment must be <= 5s)")
+    callout: str = Field("", description="2-4 word benefit label pinned to the subject with a pointer line and dot "
+                                         "(e.g. 'Personalized Storybook'); empty = none")
+    callout_x: float = Field(0.5, description="subject point in the SOURCE frame the pointer dot sits on, 0-1")
+    callout_y: float = Field(0.5, description="subject point in the SOURCE frame the pointer dot sits on, 0-1")
     purpose: str = ""
 
 
@@ -250,6 +272,19 @@ class GeneratedClipRequest(BaseModel):
     duration: float
     style_reference: str = ""
     reason: str = ""
+
+
+class EndCard(BaseModel):
+    """Brand end card over a blurred freeze of the last frame (logo from the user's upload, if any)."""
+    title: str = Field("", description="brand or product name; empty = no end card")
+    subtitle: str = Field("", description="call to action, e.g. 'Create yours at talesberry.com'")
+    small: str = Field("", description="small line under it (location, handle, offer); optional")
+    seconds: float = Field(2.2, description="1.5-3")
+
+
+class FeedbackChange(BaseModel):
+    note: str = Field(description="one request from the user's notes, quoted")
+    change: str = Field(description="exactly what was changed in this script to satisfy it (segments, times, fields)")
 
 
 class TimelineBeat(BaseModel):
@@ -280,6 +315,11 @@ class EditScript(BaseModel):
     music_volume_db: float = Field(-10, description="how many dB the music sits under the voice while someone speaks, -15..-6 (rises 7 dB between phrases)")
     progress_bar: bool = Field(False, description="thin animated progress bar (retention device for ads)")
     cta_card: str = Field("", description="text of an animated, pulsing call-to-action button at the end; empty = none")
+    end_card: EndCard = EndCard()
+    music_outro_swell: bool = Field(True, description="music rises to full level after the last spoken line and over "
+                                                      "the end card")
+    feedback_applied: list[FeedbackChange] = Field(
+        [], description="on a revision: one entry per request in the user's notes, with the concrete change made")
     skills_used: list[str] = Field([], description="ids of editing skills from the skills catalog applied in this cut")
     segments: list[Segment]
     generated_clips: list[GeneratedClipRequest] = []
