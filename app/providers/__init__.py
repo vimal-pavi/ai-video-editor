@@ -26,23 +26,71 @@ FILLERS = {"um", "uh", "erm", "uhm", "hmm", "like", "basically", "actually", "li
 
 
 # ----------------------------------------------------------------------------------- transcription
-def transcribe(path: str | Path) -> tuple[str, list[WordTiming]]:
-    """Speech-to-text with word timestamps. Needs `faster-whisper` (model downloads on first use)."""
+_whisper_models: dict[str, object] = {}
+
+
+def _load_whisper(size: str, progress) -> object | None:
+    """Download (once, with a time limit) and load the speech model. Returns None instead of hanging."""
+    if size in _whisper_models:
+        return _whisper_models[size]
+    import threading
+
+    from faster_whisper import WhisperModel  # type: ignore
+    from faster_whisper.utils import download_model  # type: ignore
+
+    from .. import config
+
+    box: dict[str, object] = {}
+
+    def fetch() -> None:
+        try:
+            box["path"] = download_model(size)
+        except Exception as e:  # noqa: BLE001 - reported to the user below
+            box["error"] = e
+
+    progress("Preparing speech recognition (first run downloads ~460 MB)")
+    th = threading.Thread(target=fetch, daemon=True)
+    th.start()
+    th.join(config.WHISPER_DOWNLOAD_TIMEOUT)
+    if th.is_alive() or "error" in box:
+        why = box.get("error") or f"download did not finish within {config.WHISPER_DOWNLOAD_TIMEOUT // 60} min"
+        log.warning("speech model unavailable: %s", why)
+        progress(f"Speech recognition skipped ({why}); continuing without speech captions")
+        return None
+    model = WhisperModel(str(box["path"]), device="auto", compute_type="auto")
+    _whisper_models[size] = model
+    return model
+
+
+def transcribe(path: str | Path, progress=lambda msg: None) -> tuple[str, list[WordTiming]]:
+    """Speech-to-text with word timestamps. Needs `faster-whisper` (model downloads on first use).
+
+    Never blocks forever: the model download has a time limit and any failure returns an empty transcript.
+    """
     try:
-        from faster_whisper import WhisperModel  # type: ignore
+        import faster_whisper  # type: ignore  # noqa: F401
     except ImportError:
         log.info("faster-whisper not installed; skipping transcription")
         return "", []
     try:
-        model = WhisperModel(os.getenv("AVE_WHISPER_MODEL", "small"), device="auto", compute_type="auto")
-        segments, _ = model.transcribe(str(path), word_timestamps=True, vad_filter=True)
+        model = _load_whisper(os.getenv("AVE_WHISPER_MODEL", "small"), progress)
+        if model is None:
+            return "", []
+        segments, info = model.transcribe(str(path), word_timestamps=True, vad_filter=True)
+        total = max(float(getattr(info, "duration", 0) or 0), 1e-6)
         words: list[WordTiming] = []
+        last_pct = -1
         for seg in segments:
             for w in seg.words or []:
                 words.append(WordTiming(word=w.word.strip(), start=round(w.start, 3), end=round(w.end, 3)))
+            pct = min(int(seg.end / total * 100) // 20 * 20, 100)
+            if pct > last_pct:
+                last_pct = pct
+                progress(f"Transcribing speech: {pct}%")
         return " ".join(w.word for w in words), words
-    except Exception as e:  # model download blocked, unsupported codec, etc.
+    except Exception as e:  # unsupported codec, model load failure, etc.
         log.warning("transcription failed: %s", e)
+        progress(f"Speech recognition failed ({e}); continuing without speech captions")
         return "", []
 
 

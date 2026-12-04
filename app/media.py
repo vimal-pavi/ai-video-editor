@@ -218,3 +218,31 @@ def detect_frozen(path: str | Path) -> list[tuple[float, float]]:
     if len(starts) > len(ends):  # freeze lasting until end of file has no freeze_end line
         ends.append(probe(path).duration)
     return list(zip(starts, ends))
+
+
+# ----------------------------------------------------------------------------------- environment self-check
+REQUIRED_FILTERS = [
+    "overlay", "format", "scale", "crop", "setsar", "setpts", "fps", "zoompan", "eq", "colorbalance", "unsharp",
+    "vignette", "fade", "atempo", "asetpts", "aresample", "aformat", "afade", "asplit", "amix", "volume",
+    "sidechaincompress", "loudnorm", "silencedetect", "blackdetect", "freezedetect", "anullsrc",
+]
+REQUIRED_ENCODERS = ["libx264", "aac"]
+
+
+def ffmpeg_problems() -> list[str]:
+    """Everything the editor needs from ffmpeg that this machine's build lacks (empty list = all good)."""
+    import shutil
+
+    probs = [f"'{b}' is not installed" for b in ("ffmpeg", "ffprobe") if not shutil.which(b)]
+    if probs:
+        return probs
+    try:
+        filters = subprocess.run(["ffmpeg", "-hide_banner", "-filters"], capture_output=True, timeout=30).stdout.decode()
+        encoders = subprocess.run(["ffmpeg", "-hide_banner", "-encoders"], capture_output=True, timeout=30).stdout.decode()
+    except Exception as e:  # noqa: BLE001
+        return [f"ffmpeg could not run: {e}"]
+    have_f = {ln.split()[1] for ln in filters.splitlines() if len(ln.split()) > 2 and ln.startswith(" ")}
+    have_e = {ln.split()[1] for ln in encoders.splitlines() if len(ln.split()) > 2 and ln.startswith(" ")}
+    probs += [f"ffmpeg filter '{f}' missing" for f in REQUIRED_FILTERS if f not in have_f]
+    probs += [f"ffmpeg encoder '{e}' missing" for e in REQUIRED_ENCODERS if e not in have_e]
+    return probs

@@ -3,6 +3,10 @@ const esc = (s) => String(s ?? "").replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<
 
 fetch("/api/health").then((r) => r.json()).then((h) => {
   $("#health").textContent = h.llm ? "AI: " + h.model : "AI offline · heuristic mode";
+  if (h.ffmpeg_problems && h.ffmpeg_problems.length) {
+    $("#health").textContent += " · ffmpeg problem: " + h.ffmpeg_problems.join("; ");
+    $("#health").style.color = "#e5484d";
+  }
 });
 
 // ---------- file pickers with drag & drop

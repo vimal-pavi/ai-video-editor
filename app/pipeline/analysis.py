@@ -27,7 +27,7 @@ log = logging.getLogger("ave.analysis")
 
 
 # ----------------------------------------------------------------------------------- signal layer
-def analyze_signal(path: Path, kind: str, source: str, frames_dir: Path) -> VideoAnalysis:
+def analyze_signal(path: Path, kind: str, source: str, frames_dir: Path, progress=lambda msg: None) -> VideoAnalysis:
     tech = media.probe(path)
     frames, fps = media.sample_frames(path, config.SAMPLE_FPS)
     m = media.frame_metrics(frames)
@@ -64,7 +64,7 @@ def analyze_signal(path: Path, kind: str, source: str, frames_dir: Path) -> Vide
 
     audio = AudioAnalysis()
     if tech.has_audio:
-        audio = _analyze_audio(path, tech.duration, transcribe=True)
+        audio = _analyze_audio(path, tech.duration, transcribe=True, progress=progress)
 
     style = _style_from_shots(shots, m, fps, tech.duration)
     return VideoAnalysis(kind=kind, source=source, path=str(path), tech=tech, shots=shots, audio=audio, style=style,
@@ -85,11 +85,11 @@ def _keyframe_times(shots: list[Shot], duration: float) -> list[tuple[int, float
     return sorted(out, key=lambda x: x[1])
 
 
-def _analyze_audio(path: Path, duration: float, transcribe: bool) -> AudioAnalysis:
+def _analyze_audio(path: Path, duration: float, transcribe: bool, progress=lambda msg: None) -> AudioAnalysis:
     loud = media.loudness(path)
     sil = media.detect_silences(path)
     silent = sum(b - a for a, b in sil)
-    text, words = providers.transcribe(path) if transcribe else ("", [])
+    text, words = providers.transcribe(path, progress) if transcribe else ("", [])
     speech_minutes = max((duration - silent) / 60, 1e-6)
     return AudioAnalysis(
         **loud, silences=sil, speech_ratio=round(max(0.0, 1 - silent / max(duration, 1e-6)), 3),
@@ -275,12 +275,12 @@ def run_analysis(raw_paths: list[Path], ref_paths: list[tuple[Path, str]], brief
     raws, refs = [], []
     for i, p in enumerate(raw_paths):
         progress(f"Analyzing raw footage {i + 1}/{len(raw_paths)}: signals")
-        va = analyze_signal(p, "raw", p.name, work / "frames")
+        va = analyze_signal(p, "raw", p.name, work / "frames", progress)
         progress(f"Analyzing raw footage {i + 1}/{len(raw_paths)}: visual understanding")
         raws.append(add_semantics(va))
     for i, (p, src) in enumerate(ref_paths):
         progress(f"Analyzing reference {i + 1}/{len(ref_paths)}")
-        va = analyze_signal(p, "reference", src, work / "frames")
+        va = analyze_signal(p, "reference", src, work / "frames", progress)
         refs.append(add_semantics(va))
     progress("Understanding your brief")
     brief, gaps = understand_brief(brief_text, raws, refs)

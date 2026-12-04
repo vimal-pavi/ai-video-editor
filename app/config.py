@@ -19,6 +19,9 @@ def _load_dotenv(path: Path) -> None:
 
 
 _load_dotenv(ROOT / ".env")
+# Hugging Face's newer "Xet" transfer can stall forever on some networks; the classic HTTP download is reliable.
+os.environ.setdefault("HF_HUB_DISABLE_XET", "1")
+WHISPER_DOWNLOAD_TIMEOUT = int(os.getenv("AVE_WHISPER_DOWNLOAD_TIMEOUT", "900"))  # seconds
 DATA_DIR = Path(os.getenv("AVE_DATA_DIR", ROOT / "data"))
 PROJECTS_DIR = DATA_DIR / "projects"
 PLAYBOOK_PATH = DATA_DIR / "playbook.json"

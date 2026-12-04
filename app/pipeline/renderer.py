@@ -2,7 +2,8 @@
 
 Per segment: frame-accurate cut -> reframe to target aspect -> punch-in zoom -> speed -> colour look ->
 transition -> conform to one output spec (resolution, fps, pixel format, audio format).
-Then: concat -> burn styled captions & on-screen text (ASS/libass) -> loudness normalise -> final.mp4.
+Then: concat -> overlay styled captions & on-screen text (drawn by captions.py, no libass needed)
+-> loudness normalise -> final.mp4.
 
 Quality guardrails are enforced here as hard rules, not just checked later:
   * never upscale above the source's effective resolution (crop region)
@@ -19,7 +20,8 @@ from pathlib import Path
 
 from .. import config, media, providers
 from ..providers import music as providers_music
-from ..models import AnalysisBundle, CaptionStyle, EditScript, Segment
+from ..models import AnalysisBundle, EditScript, Segment
+from .captions import PRESETS, build_overlay
 
 log = logging.getLogger("ave.renderer")
 
@@ -98,12 +100,6 @@ def upscale_factor(script: EditScript, bundle: AnalysisBundle) -> float:
     return round(worst, 3)
 
 
-def _ass_color(hex_color: str, alpha: int = 0) -> str:
-    h = hex_color.lstrip("#")
-    r, g, b = int(h[0:2], 16), int(h[2:4], 16), int(h[4:6], 16)
-    return f"&H{alpha:02X}{b:02X}{g:02X}{r:02X}"
-
-
 def _seg_filter(seg: Segment, src_w: int, src_h: int, out_w: int, out_h: int, fps: float, script: EditScript) -> str:
     aw, ah = out_w, out_h
     # 1) crop to target aspect around the zoom centre
@@ -176,81 +172,6 @@ def render_segment(seg: Segment, src: Path, has_audio: bool, src_w: int, src_h: 
     return media.probe(out).duration
 
 
-# ----------------------------------------------------------------------------------- captions
-PRESETS = {
-    "bold_pop": dict(font="Inter", bold=1, outline=6, shadow=0, upper=True, pop=True, box=False, karaoke=True),
-    "karaoke_highlight": dict(font="Inter", bold=1, outline=5, shadow=0, upper=True, pop=False, box=False, karaoke=True),
-    "clean_minimal": dict(font="Inter", bold=0, outline=2, shadow=1, upper=False, pop=False, box=False, karaoke=False),
-    "beauty_soft": dict(font="Inter", bold=0, outline=0, shadow=2, upper=False, pop=False, box=False, karaoke=False),
-    "edu_boxed": dict(font="Inter", bold=1, outline=0, shadow=0, upper=False, pop=False, box=True, karaoke=True),
-}
-ALIGN = {"top": 8, "middle": 5, "lower_third": 2, "bottom": 2}
-
-
-def _fmt_t(t: float) -> str:
-    t = max(t, 0)
-    h, rem = divmod(t, 3600)
-    m, s = divmod(rem, 60)
-    return f"{int(h)}:{int(m):02d}:{s:05.2f}"
-
-
-def _esc(s: str) -> str:
-    return s.replace("\\", "").replace("{", "(").replace("}", ")").replace("\n", " ")
-
-
-def build_ass(cap: CaptionStyle, words: list[tuple[str, float, float]], overlays: list[dict],
-              w: int, h: int, burn_captions: bool) -> str:
-    p = PRESETS.get(cap.preset, PRESETS["bold_pop"])
-    size = int(h * cap.size_pct / 100)
-    margin_v = int(h * (0.22 if cap.position == "lower_third" else 0.08 if cap.position in ("top", "bottom") else 0))
-    border_style = 3 if p["box"] else 1
-    back = _ass_color("#000000", 0x60) if p["box"] else _ass_color("#000000", 0x80)
-    styles = [
-        f"Style: Cap,{p['font']},{size},{_ass_color(cap.primary_color)},{_ass_color(cap.highlight_color)},"
-        f"{_ass_color(cap.outline_color)},{back},{p['bold']},0,0,0,100,100,0,0,{border_style},{p['outline']},{p['shadow']},"
-        f"{ALIGN[cap.position]},{int(w * 0.08)},{int(w * 0.08)},{margin_v},1",
-        # headlines / CTA: same font family as captions, heavy stroke + soft shadow so they read on any footage
-        f"Style: Head,{p['font']},{int(h * 0.09)},{_ass_color(cap.primary_color)},{_ass_color(cap.highlight_color)},"
-        f"{_ass_color(cap.outline_color)},{_ass_color('#000000', 0x70)},1,0,0,0,100,100,0,0,1,"
-        f"{max(3, int(h * 0.0045))},{max(1, int(h * 0.002))},5,{int(w * 0.07)},{int(w * 0.07)},0,1",
-    ]
-    ev = []
-    for o in overlays:
-        an = {"top": 8, "middle": 5, "lower_third": 2, "bottom": 2}[o["position"]]
-        mv = {"top": int(h * 0.14), "middle": 0, "lower_third": int(h * 0.26), "bottom": int(h * 0.12)}[o["position"]]
-        anim = {"pop": "\\fscx55\\fscy55\\t(0,120,\\fscx112\\fscy112)\\t(120,210,\\fscx100\\fscy100)",
-                "fade": "\\fad(120,80)", "slide_up": "\\fad(80,80)\\frx40\\t(0,180,\\frx0)", "none": ""}[o["animation"]]
-        hl = {x.strip(".,!?").upper() for x in o["highlight"]}
-        body = " ".join(f"{{\\c{_ass_color(cap.highlight_color)}}}{_esc(t)}{{\\c{_ass_color(cap.primary_color)}}}"
-                        if t.strip(".,!?").upper() in hl else _esc(t) for t in o["text"].split())
-        ev.append(f"Dialogue: 1,{_fmt_t(o['a'])},{_fmt_t(o['b'])},Head,,0,0,{mv},,"
-                  f"{{\\an{an}\\fs{int(h * o['size'] / 100)}{anim}}}{body}")
-    if burn_captions and words and cap.preset != "none":
-        n = cap.words_per_caption
-        groups = [words[i:i + n] for i in range(0, len(words), n)]
-        for gi, g in enumerate(groups):
-            g_end = groups[gi + 1][0][1] if gi + 1 < len(groups) and groups[gi + 1][0][1] - g[-1][2] < 0.6 else g[-1][2] + 0.15
-            toks = [(_esc(t).upper() if (cap.uppercase and p["upper"]) else _esc(t)) for t, _, _ in g]
-            if p["karaoke"]:
-                for wi, (_, ws, we) in enumerate(g):
-                    end = g[wi + 1][1] if wi + 1 < len(g) else g_end
-                    hl = cap.highlight_color
-                    body = " ".join(f"{{\\c{_ass_color(hl)}}}{tk}{{\\c{_ass_color(cap.primary_color)}}}" if k == wi else tk
-                                    for k, tk in enumerate(toks))
-                    pop = "{\\fscx112\\fscy112\\t(0,90,\\fscx100\\fscy100)}" if (p["pop"] and wi == 0) else ""
-                    ev.append(f"Dialogue: 0,{_fmt_t(ws if wi else g[0][1])},{_fmt_t(end)},Cap,,0,0,0,,{pop}{body}")
-            else:
-                ev.append(f"Dialogue: 0,{_fmt_t(g[0][1])},{_fmt_t(g_end)},Cap,,0,0,0,,{{\\fad(60,60)}}{' '.join(toks)}")
-    return "\n".join([
-        "[Script Info]", "ScriptType: v4.00+", f"PlayResX: {w}", f"PlayResY: {h}", "WrapStyle: 0",
-        "ScaledBorderAndShadow: yes", "", "[V4+ Styles]",
-        "Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, "
-        "Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, "
-        "MarginR, MarginV, Encoding", *styles, "", "[Events]",
-        "Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text", *ev, "",
-    ])
-
-
 # ----------------------------------------------------------------------------------- main
 def render(script: EditScript, bundle: AnalysisBundle, work: Path, music: Path | None = None) -> RenderResult:
     work.mkdir(parents=True, exist_ok=True)
@@ -320,9 +241,7 @@ def render(script: EditScript, bundle: AnalysisBundle, work: Path, music: Path |
                     words.append((w.word, round(a, 3), round(b, 3)))
     overlays = [{"text": tl["text"], "a": tl["out_start"], "b": tl["out_end"], **tl["text_style"]}
                 for tl in timeline if tl["text"]]
-    ass = work / "captions.ass"
-    ass.write_text(build_ass(script.captions, words, overlays, out_w, out_h, script.burn_captions))
-
+    text_layer = build_overlay(script.captions, words, overlays, out_w, out_h, script.burn_captions, t, work / "text")
     music_credit = None
     if not (music and music.exists()) and script.music_mood:
         picked = providers_music.pick_track(script.music_mood, t, work)
@@ -332,20 +251,27 @@ def render(script: EditScript, bundle: AnalysisBundle, work: Path, music: Path |
             warnings.append("No music added: no upload and stock music not configured (JAMENDO_CLIENT_ID).")
 
     final = work / "final.mp4"
-    vf = f"subtitles=filename={ass.name}"
     af = "loudnorm=I=-14:TP=-1.0:LRA=11,aresample=48000"
     cmd = ["ffmpeg", "-v", "error", "-y", "-i", joined.name]
-    if music and music.exists():
-        vol = 10 ** (script.music_volume_db / 20)
-        cmd += ["-stream_loop", "-1", "-i", str(music.resolve()),
-                # music ducks under the voice (sidechain compression), fades out at the end
-                "-filter_complex", f"[0:v]{vf}[v];[1:a]volume={vol:.3f},aresample=48000,aformat=channel_layouts=stereo,"
-                                   f"afade=t=out:st={max(t - 1.5, 0):.2f}:d=1.5[m];[0:a]asplit=2[vo][sc];"
-                                   f"[m][sc]sidechaincompress=threshold=0.03:ratio=8:attack=20:release=300[md];"
-                                   f"[vo][md]amix=inputs=2:duration=first:normalize=0,{af}[a]",
-                "-map", "[v]", "-map", "[a]"]
+    graph = []
+    if text_layer:
+        # one transparent PNG stream holding every caption/headline state; plain `overlay` works on any ffmpeg build
+        cmd += ["-f", "concat", "-safe", "0", "-i", str(text_layer.resolve())]
+        graph.append("[1:v]format=rgba[txt];[0:v][txt]overlay=0:0:format=auto:eof_action=pass,format=yuv420p[v]")
     else:
-        cmd += ["-vf", vf, "-af", af]
+        graph.append("[0:v]format=yuv420p[v]")
+    if music and music.exists():
+        mi = 2 if text_layer else 1
+        vol = 10 ** (script.music_volume_db / 20)
+        cmd += ["-stream_loop", "-1", "-i", str(music.resolve())]
+        # music ducks under the voice (sidechain compression), fades out at the end
+        graph.append(f"[{mi}:a]volume={vol:.3f},aresample=48000,aformat=channel_layouts=stereo,"
+                     f"afade=t=out:st={max(t - 1.5, 0):.2f}:d=1.5[m];[0:a]asplit=2[vo][sc];"
+                     f"[m][sc]sidechaincompress=threshold=0.03:ratio=8:attack=20:release=300[md];"
+                     f"[vo][md]amix=inputs=2:duration=first:normalize=0,{af}[a]")
+    else:
+        graph.append(f"[0:a]{af}[a]")
+    cmd += ["-filter_complex", ";".join(graph), "-map", "[v]", "-map", "[a]"]
     cmd += ["-t", f"{t:.3f}", "-c:v", "libx264", "-preset", config.RENDER_PRESET, "-crf", str(config.RENDER_CRF),
             "-pix_fmt", "yuv420p", "-c:a", "aac", "-b:a", "192k", "-movflags", "+faststart", final.name]
     p = subprocess.run(cmd, cwd=work, capture_output=True)

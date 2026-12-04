@@ -32,6 +32,8 @@ Manual alternative: `pip install -r requirements.txt`, put `ANTHROPIC_API_KEY=..
 | `AVE_MAX_UPLOAD_BYTES` | 1 GB | Per-file upload limit |
 | `AVE_DATA_DIR` | `./data` | Projects and learned playbook |
 | `AVE_WHISPER_MODEL` | `small` | faster-whisper model size |
+| `AVE_WHISPER_DOWNLOAD_TIMEOUT` | `900` | Seconds to wait for the speech model download before continuing without speech captions |
+| `AVE_CAPTION_FONT_FILE` | bundled Inter | Path to a .ttf/.otf to use for captions |
 | `AVE_ALLOW_UPSCALE`, `AVE_MAX_UPSCALE` | `1`, `2.0` | Upscale to platform size, capped |
 | `KLING_ACCESS_KEY`, `KLING_SECRET_KEY` | — | Kling AI clip generation |
 | `KLING_API_BASE`, `KLING_VIDEO_MODEL`, `KLING_MODE` | Singapore endpoint, `kling-v2-1`, `pro` | Kling options |
@@ -46,6 +48,8 @@ app/
   models.py               typed contracts between agents
   media.py                ffmpeg/ffprobe + numpy frame metrics
   llm.py                  Claude structured-output client
+  pipeline/captions.py    captions + headlines drawn with Pillow (works with any ffmpeg build)
+  assets/fonts/           bundled Inter font (OFL licence)
   providers/              transcription, link download, video generation, background replacement
   pipeline/
     analysis.py           STEP 1  360° analysis

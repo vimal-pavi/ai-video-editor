@@ -44,7 +44,7 @@ Status: v0.1 MVP runs end to end on a single server. This document covers:
                 │                                                                            │
    ┌────────────┴───────────┐   ┌──────────────────┐   ┌──────────────────┐   ┌────────────┴──────────┐
    │ STEP 1  360° ANALYSIS  │──▶│ STEP 2 DIRECTOR  │──▶│ STEP 3 RENDERER  │──▶│ STEP 4 EVALS          │
-   │ tech: ffprobe          │   │ Claude (LLM)     │   │ ffmpeg/libass    │   │ guardrails (ffmpeg,   │
+   │ tech: ffprobe          │   │ Claude (LLM)     │   │ ffmpeg + Pillow  │   │ guardrails (ffmpeg,   │
    │ signal: ffmpeg+numpy   │   │ EditScript JSON: │   │ cut/reframe/zoom │   │  numpy) + graders     │
    │  shots, color, motion, │   │  beats per sec,  │   │ speed/grade/fx   │   │ (deterministic +      │
    │  sharpness, loudness,  │   │  segments, look, │   │ captions (ASS)   │   │  Claude vision)       │
@@ -183,7 +183,7 @@ The output is `EditScript`:
 | Speed ramps / slow-mo | ✅ constant per segment | setpts + atempo |
 | Colour look / match references | ✅ | eq + colorbalance + unsharp + vignette, closed-loop correction |
 | Transitions | ✅ cut / fade / flash / zoom-punch | |
-| Captions styled by content | ✅ 5 presets (bold pop, karaoke highlight, clean minimal, beauty soft, edu boxed) | ASS via libass, word-by-word highlight |
+| Captions styled by content | ✅ 5 presets (bold pop, karaoke highlight, clean minimal, beauty soft, edu boxed) | Drawn with Pillow (bundled Inter font), overlaid by ffmpeg; word-by-word highlight; no libass needed |
 | Headlines / CTA text | ✅ | ASS overlay style |
 | Music bed + loudness standard | ✅ (user-supplied music) | amix + loudnorm −14 LUFS / −1 dBTP |
 | AI-generated clips | 🔌 adapter ready, **provider not chosen** | Veo / Runway / Kling / Luma (decision D3) |
@@ -269,7 +269,7 @@ Numeric statistics are also tracked: iterations to pass, first-attempt vs final 
 | Decision | Choice | Why | Trade-off / alternative |
 |---|---|---|---|
 | Brain of all agents | **Claude (Anthropic API)**, structured outputs (Pydantic), vision | One model for vision, planning, grading and coaching. Strict JSON contracts between agents. Long context fits whole analyses | Cost per project is roughly a few dollars at high effort. A cheaper model could handle graders later, measured against evals. Gemini can ingest whole videos natively; worth A/B testing for Step 1 |
-| Video engine | **ffmpeg + libass** | Free, fastest, frame-accurate, every codec, scriptable | Complex motion graphics are harder → add Remotion in v2 |
+| Video engine | **ffmpeg + Pillow text layer** | Free, fastest, frame-accurate, every codec, scriptable | Complex motion graphics are harder → add Remotion in v2 |
 | Speech | **faster-whisper** (local, word timestamps) | Accurate, free, no data leaves the server | Needs GPU for speed. Hosted alternatives: Deepgram, AssemblyAI (diarisation) |
 | Shot/scene metrics | Own numpy metrics | Zero dependencies, transparent | PySceneDetect / TransNetV2 are more accurate on dissolves |
 | Generated clips | Pluggable adapter | Market moves monthly | Must choose: Google Veo, Runway, Kling, Luma (cost, quality, licence) |

@@ -11,11 +11,14 @@ from fastapi import FastAPI, File, Form, HTTPException, UploadFile
 from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
 
-from . import config
+from . import config, media
 from .pipeline import learning, orchestrator
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(name)s %(levelname)s %(message)s")
 app = FastAPI(title="AI Video Editor")
+_FFMPEG_PROBLEMS = media.ffmpeg_problems()
+if _FFMPEG_PROBLEMS:
+    logging.getLogger("ave").error("ffmpeg is not usable: %s", "; ".join(_FFMPEG_PROBLEMS))
 WEB = config.ROOT / "web"
 
 VIDEO_EXT = {".mp4", ".mov", ".m4v", ".mkv", ".webm", ".avi"}
@@ -126,7 +129,8 @@ def playbook():
 
 @app.get("/api/health")
 def health():
-    return {"ok": True, "llm": config.llm_enabled(), "model": config.LLM_MODEL if config.llm_enabled() else "heuristic"}
+    return {"ok": not _FFMPEG_PROBLEMS, "llm": config.llm_enabled(),
+            "model": config.LLM_MODEL if config.llm_enabled() else "heuristic", "ffmpeg_problems": _FFMPEG_PROBLEMS}
 
 
 def _check(pid: str) -> str:

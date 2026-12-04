@@ -4,5 +4,6 @@ python-multipart>=0.0.9
 anthropic>=2.16
 pydantic>=2.8
 numpy>=2.0
+pillow>=10.1
 faster-whisper>=1.2   # speech-to-text: word-timed captions, filler and retake removal
 yt-dlp                # download reference videos from links (best effort)

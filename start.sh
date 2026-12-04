@@ -5,7 +5,7 @@ cd "$(dirname "$0")"
 
 if ! command -v ffmpeg >/dev/null 2>&1; then
   if command -v brew >/dev/null 2>&1; then
-    echo "Installing ffmpeg with Homebrew..."; brew install ffmpeg
+    echo "Installing ffmpeg with Homebrew (on older macOS this compiles from source and can take 30-60 minutes)..."; brew install ffmpeg
   else
     echo "ffmpeg is missing. Install Homebrew from https://brew.sh then run this script again."; exit 1
   fi
