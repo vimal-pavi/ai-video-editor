@@ -18,6 +18,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 from .. import config, media, providers
+from ..providers import music as providers_music
 from ..models import AnalysisBundle, CaptionStyle, EditScript, Segment
 
 log = logging.getLogger("ave.renderer")
@@ -35,6 +36,29 @@ class RenderResult:
     timeline: list[dict] = field(default_factory=list)  # segment placement on output timeline
     captions: list[dict] = field(default_factory=list)
     warnings: list[str] = field(default_factory=list)
+    music_credit: dict | None = None
+
+
+def capabilities(user_music: bool) -> dict:
+    """What the editing engine can execute right now. Given to the director (so it never plans
+    something unrenderable) and to the grader (so its fixes are executable)."""
+    from ..providers import kling
+    return {
+        "transitions": ["cut", "fade", "flash", "zoom_punch"],
+        "text_animations": ["pop", "fade", "slide_up", "none"],
+        "text_positions": ["top", "middle", "lower_third", "bottom"],
+        "caption_presets": list(PRESETS) + ["none"],
+        "punch_in_zoom": "1.0-2.0 static per segment",
+        "speed": "0.25-4.0 constant per segment",
+        "grade": "brightness, contrast, saturation, gamma, warmth, vignette, sharpen",
+        "music": "user upload" if user_music else ("stock library by mood" if providers_music.configured() else "NONE available"),
+        "music_ducking_under_voice": True,
+        "sound_effects": "NOT available yet",
+        "generated_clips_kling": kling.configured(),
+        "background_replacement": False,
+        "max_upscale": config.MAX_UPSCALE if config.ALLOW_UPSCALE else 1.0,
+        "loudness_master": "-14 LUFS / -1 dBTP automatic",
+    }
 
 
 def output_size(script: EditScript, bundle: AnalysisBundle) -> tuple[int, int]:
@@ -49,9 +73,23 @@ def output_size(script: EditScript, bundle: AnalysisBundle) -> tuple[int, int]:
         else:
             cw, ch = sw, sw * ah / aw
         best = min(best, ch) if best else ch
-    h = min(std_h, int(best or std_h))
+    src_h = best or std_h
+    # D7: upscale to the platform standard (e.g. 608x1080 crop -> 1080x1920), capped at MAX_UPSCALE
+    cap = config.MAX_UPSCALE if config.ALLOW_UPSCALE else 1.0
+    h = int(min(std_h, src_h * cap))
     w = int(round(h * aw / ah))
     return w - w % 2, h - h % 2
+
+
+def upscale_factor(script: EditScript, bundle: AnalysisBundle) -> float:
+    w, h = output_size(script, bundle)
+    aw, ah = w, h
+    worst = 1.0
+    for v in bundle.raw:
+        sw, sh = v.tech.width, v.tech.height
+        ch = sh if sw / sh > aw / ah else sw * ah / aw
+        worst = max(worst, h / ch)
+    return round(worst, 3)
 
 
 def _ass_color(hex_color: str, alpha: int = 0) -> str:
@@ -73,17 +111,16 @@ def _seg_filter(seg: Segment, src_w: int, src_h: int, out_w: int, out_h: int, fp
     x = min(max(seg.zoom_center_x * src_w - zw / 2, 0), src_w - zw)
     y = min(max(seg.zoom_center_y * src_h - zh / 2, 0), src_h - zh)
     f = []
-    if seg.transition_in == "zoom_punch":
-        # animated punch: starts 12% tighter and settles over 0.3 s
-        k = "(1+0.12*max(0\\,1-t/0.3))"
-        f.append(f"crop=w='trunc({zw:.1f}/{k}/2)*2':h='trunc({zh:.1f}/{k}/2)*2':"
-                 f"x='{x:.1f}+({zw:.1f}-{zw:.1f}/{k})/2':y='{y:.1f}+({zh:.1f}-{zh:.1f}/{k})/2'")
-    else:
-        f.append(f"crop={int(zw) - int(zw) % 2}:{int(zh) - int(zh) % 2}:{int(x)}:{int(y)}")
+    f.append(f"crop={int(zw) - int(zw) % 2}:{int(zh) - int(zh) % 2}:{int(x)}:{int(y)}")
     f.append(f"scale={out_w}:{out_h}:flags=lanczos")
     f.append("setsar=1")
     f.append(f"setpts=(PTS-STARTPTS)/{seg.speed:.4f}")
     f.append(f"fps={fps:.3f}")
+    if seg.transition_in == "zoom_punch":
+        # animated punch-in: starts 12% tighter and settles over ~0.3 s (zoompan evaluates per frame)
+        n = max(2, int(round(0.3 * fps)))
+        f.append(f"zoompan=z='if(lte(on,{n}),1.12-0.12*on/{n},1)':x='iw/2-(iw/zoom/2)':y='ih/2-(ih/zoom/2)'"
+                 f":d=1:s={out_w}x{out_h}:fps={fps:.3f}")
     lk = script.look
     if any(abs(v) > 1e-3 for v in (lk.brightness, lk.contrast - 1, lk.saturation - 1, lk.gamma - 1)):
         f.append(f"eq=brightness={lk.brightness:.3f}:contrast={lk.contrast:.3f}:saturation={lk.saturation:.3f}:gamma={lk.gamma:.3f}")
@@ -155,7 +192,7 @@ def _esc(s: str) -> str:
     return s.replace("\\", "").replace("{", "(").replace("}", ")").replace("\n", " ")
 
 
-def build_ass(cap: CaptionStyle, words: list[tuple[str, float, float]], overlays: list[tuple[str, float, float]],
+def build_ass(cap: CaptionStyle, words: list[tuple[str, float, float]], overlays: list[dict],
               w: int, h: int, burn_captions: bool) -> str:
     p = PRESETS.get(cap.preset, PRESETS["bold_pop"])
     size = int(h * cap.size_pct / 100)
@@ -166,13 +203,22 @@ def build_ass(cap: CaptionStyle, words: list[tuple[str, float, float]], overlays
         f"Style: Cap,{p['font']},{size},{_ass_color(cap.primary_color)},{_ass_color(cap.highlight_color)},"
         f"{_ass_color(cap.outline_color)},{back},{p['bold']},0,0,0,100,100,0,0,{border_style},{p['outline']},{p['shadow']},"
         f"{ALIGN[cap.position]},{int(w * 0.08)},{int(w * 0.08)},{margin_v},1",
-        f"Style: Head,{p['font']},{int(size * 1.05)},{_ass_color('#FFFFFF')},{_ass_color(cap.highlight_color)},"
-        f"{_ass_color('#000000')},{_ass_color('#000000', 0x40)},1,0,0,0,100,100,0,0,3,0,0,8,{int(w * 0.07)},"
-        f"{int(w * 0.07)},{int(h * 0.12)},1",
+        # headlines / CTA: same font family as captions, heavy stroke + soft shadow so they read on any footage
+        f"Style: Head,{p['font']},{int(h * 0.09)},{_ass_color(cap.primary_color)},{_ass_color(cap.highlight_color)},"
+        f"{_ass_color(cap.outline_color)},{_ass_color('#000000', 0x70)},1,0,0,0,100,100,0,0,1,"
+        f"{max(3, int(h * 0.0045))},{max(1, int(h * 0.002))},5,{int(w * 0.07)},{int(w * 0.07)},0,1",
     ]
     ev = []
-    for text, a, b in overlays:
-        ev.append(f"Dialogue: 1,{_fmt_t(a)},{_fmt_t(b)},Head,,0,0,0,,{{\\fad(80,80)}}{_esc(text)}")
+    for o in overlays:
+        an = {"top": 8, "middle": 5, "lower_third": 2, "bottom": 2}[o["position"]]
+        mv = {"top": int(h * 0.14), "middle": 0, "lower_third": int(h * 0.26), "bottom": int(h * 0.12)}[o["position"]]
+        anim = {"pop": "\\fscx55\\fscy55\\t(0,120,\\fscx112\\fscy112)\\t(120,210,\\fscx100\\fscy100)",
+                "fade": "\\fad(120,80)", "slide_up": "\\fad(80,80)\\frx40\\t(0,180,\\frx0)", "none": ""}[o["animation"]]
+        hl = {x.strip(".,!?").upper() for x in o["highlight"]}
+        body = " ".join(f"{{\\c{_ass_color(cap.highlight_color)}}}{_esc(t)}{{\\c{_ass_color(cap.primary_color)}}}"
+                        if t.strip(".,!?").upper() in hl else _esc(t) for t in o["text"].split())
+        ev.append(f"Dialogue: 1,{_fmt_t(o['a'])},{_fmt_t(o['b'])},Head,,0,0,{mv},,"
+                  f"{{\\an{an}\\fs{int(h * o['size'] / 100)}{anim}}}{body}")
     if burn_captions and words and cap.preset != "none":
         n = cap.words_per_caption
         groups = [words[i:i + n] for i in range(0, len(words), n)]
@@ -213,7 +259,7 @@ def render(script: EditScript, bundle: AnalysisBundle, work: Path, music: Path |
         if p:
             gen_paths[g.id] = p
         else:
-            warnings.append(f"Generated clip '{g.id}' skipped: no video generation provider configured.")
+            warnings.append(f"Generated clip '{g.id}' skipped: Kling not configured or generation failed.")
     if script.background_replacement:
         warnings.append("Background replacement requested but no background provider configured; kept original.")
 
@@ -224,6 +270,8 @@ def render(script: EditScript, bundle: AnalysisBundle, work: Path, music: Path |
             if not gp:
                 continue
             src, tech = gp, media.probe(gp)
+            seg = seg.model_copy(update={"src_start": min(seg.src_start, max(tech.duration - 0.5, 0)),
+                                         "src_end": min(seg.src_end, tech.duration), "keep_audio": False})
         else:
             v = bundle.raw[int(seg.source.split(":")[1])]
             src, tech = Path(v.path), v.tech
@@ -232,7 +280,9 @@ def render(script: EditScript, bundle: AnalysisBundle, work: Path, music: Path |
         parts.append(out)
         timeline.append({"segment": seg.id, "source": seg.source, "src_start": seg.src_start, "src_end": seg.src_end,
                          "speed": seg.speed, "out_start": round(t, 3), "out_end": round(t + d, 3), "role": seg.role,
-                         "text": seg.on_screen_text})
+                         "text": seg.on_screen_text, "text_style": {"position": seg.text_position, "size": seg.text_size_pct,
+                                                                   "animation": seg.text_animation,
+                                                                   "highlight": seg.text_highlight}})
         t += d
     if not parts:
         raise media.MediaError("script produced no renderable segments")
@@ -254,9 +304,18 @@ def render(script: EditScript, bundle: AnalysisBundle, work: Path, music: Path |
                 b = tl["out_start"] + (min(w.end, seg.src_end) - seg.src_start) / seg.speed
                 if b > a:
                     words.append((w.word, round(a, 3), round(b, 3)))
-    overlays = [(tl["text"], tl["out_start"], tl["out_end"]) for tl in timeline if tl["text"]]
+    overlays = [{"text": tl["text"], "a": tl["out_start"], "b": tl["out_end"], **tl["text_style"]}
+                for tl in timeline if tl["text"]]
     ass = work / "captions.ass"
     ass.write_text(build_ass(script.captions, words, overlays, out_w, out_h, script.burn_captions))
+
+    music_credit = None
+    if not (music and music.exists()) and script.music_mood:
+        picked = providers_music.pick_track(script.music_mood, t, work)
+        if picked:
+            music, music_credit = picked
+        else:
+            warnings.append("No music added: no upload and stock music not configured (JAMENDO_CLIENT_ID).")
 
     final = work / "final.mp4"
     vf = f"subtitles=filename={ass.name}"
@@ -265,8 +324,11 @@ def render(script: EditScript, bundle: AnalysisBundle, work: Path, music: Path |
     if music and music.exists():
         vol = 10 ** (script.music_volume_db / 20)
         cmd += ["-stream_loop", "-1", "-i", str(music.resolve()),
-                "-filter_complex", f"[0:v]{vf}[v];[1:a]volume={vol:.3f},afade=t=out:st={max(t - 1.5, 0):.2f}:d=1.5[m];"
-                                   f"[0:a][m]amix=inputs=2:duration=first:normalize=0,{af}[a]",
+                # music ducks under the voice (sidechain compression), fades out at the end
+                "-filter_complex", f"[0:v]{vf}[v];[1:a]volume={vol:.3f},aresample=48000,aformat=channel_layouts=stereo,"
+                                   f"afade=t=out:st={max(t - 1.5, 0):.2f}:d=1.5[m];[0:a]asplit=2[vo][sc];"
+                                   f"[m][sc]sidechaincompress=threshold=0.03:ratio=8:attack=20:release=300[md];"
+                                   f"[vo][md]amix=inputs=2:duration=first:normalize=0,{af}[a]",
                 "-map", "[v]", "-map", "[a]"]
     else:
         cmd += ["-vf", vf, "-af", af]
@@ -277,13 +339,15 @@ def render(script: EditScript, bundle: AnalysisBundle, work: Path, music: Path |
         raise media.MediaError(p.stderr.decode(errors="replace")[-1500:])
     tech = media.probe(final)
     return RenderResult(path=final, width=tech.width, height=tech.height, fps=tech.fps, duration=tech.duration,
-                        timeline=timeline, captions=[{"w": a, "t": [b, c]} for a, b, c in words], warnings=warnings)
+                        timeline=timeline, captions=[{"w": a, "t": [b, c]} for a, b, c in words], warnings=warnings,
+                        music_credit=music_credit)
 
 
-def preview_frames(path: Path, out_dir: Path, n: int = 16) -> list[tuple[float, str]]:
+def preview_frames(path: Path, out_dir: Path, n: int = 16, extra: list[float] | None = None) -> list[tuple[float, str]]:
     tech = media.probe(path)
     out_dir.mkdir(parents=True, exist_ok=True)
-    times = [0.2, 0.8, 1.5, 2.5] + [tech.duration * k / (n - 3) for k in range(1, n - 4)]
+    times = [0.2, 0.8, 1.5, 2.5] + [tech.duration * k / (n - 3) for k in range(1, n - 4)] + (extra or [])
+    times = sorted({round(t, 2) for t in times})[:32]
     res = []
     for i, tt in enumerate(sorted(t for t in times if t < tech.duration - 0.05)):
         f = out_dir / f"out_{i:02d}.jpg"

@@ -213,6 +213,10 @@ class Segment(BaseModel):
     transition_in: Transition = "cut"
     role: str = Field("body", description="hook / setup / body / proof / payoff / cta / broll")
     on_screen_text: str = Field("", description="headline / overlay text (not captions)")
+    text_position: Literal["top", "middle", "lower_third", "bottom"] = "middle"
+    text_size_pct: float = Field(9.0, ge=3, le=16, description="headline height as % of frame height")
+    text_animation: Literal["pop", "fade", "slide_up", "none"] = "pop"
+    text_highlight: list[str] = Field([], description="words of on_screen_text drawn in the highlight colour")
     purpose: str = ""
 
 

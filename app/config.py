@@ -34,6 +34,9 @@ MAX_KEYFRAMES_PER_VIDEO = int(os.getenv("AVE_MAX_KEYFRAMES", "24"))
 RENDER_CRF = int(os.getenv("AVE_RENDER_CRF", "17"))  # visually lossless-ish: guardrail "quality never drops"
 RENDER_PRESET = os.getenv("AVE_RENDER_PRESET", "medium")
 CAPTION_FONT = os.getenv("AVE_CAPTION_FONT", "Inter")
+# Upscaling to the platform's standard size is allowed (decision D7), but capped so detail never falls apart.
+ALLOW_UPSCALE = os.getenv("AVE_ALLOW_UPSCALE", "1") == "1"
+MAX_UPSCALE = float(os.getenv("AVE_MAX_UPSCALE", "2.0"))
 
 for d in (DATA_DIR, PROJECTS_DIR):
     d.mkdir(parents=True, exist_ok=True)

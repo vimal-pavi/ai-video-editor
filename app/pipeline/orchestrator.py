@@ -84,6 +84,11 @@ def _run(pid: str) -> None:
             refs.append((providers.fetch_reference(url, work / "inputs"), url))
         except Exception as e:
             log_event(pid, f"Could not use link {url}: {e}")
+            d2 = load(pid)
+            update(pid, link_errors=d2.get("link_errors", []) + [
+                {"url": url, "error": str(e)[:300],
+                 "action": "We couldn't download this link (Instagram often blocks it). Please upload the video "
+                           "file instead; we continued with your other references."}])
     bundle = analysis.run_analysis(raw_paths, refs, d["brief_text"], work, progress=lambda m: log_event(pid, m))
     (work / "analysis.json").write_text(bundle.model_dump_json(indent=2))
     update(pid, analysis_summary={
@@ -108,7 +113,9 @@ def _iterate(pid: str, bundle: AnalysisBundle, previous: EditScript | None, user
         n = len(history) + 1
         update(pid, stage="directing")
         log_event(pid, f"Iteration {n}: director writing {'revised ' if previous else ''}script")
-        script = director.write_script(bundle, previous=previous, report=report, user_feedback=user_feedback)
+        caps = renderer.capabilities(user_music=_music(work) is not None)
+        script = director.write_script(bundle, previous=previous, report=report, user_feedback=user_feedback,
+                                       capabilities=caps)
         if previous is not None and k > 0 and script.model_dump(exclude={"version", "director_notes"}) == \
                 previous.model_dump(exclude={"version", "director_notes"}):
             log_event(pid, "Director has no further changes to make; stopping iterations")
@@ -121,12 +128,13 @@ def _iterate(pid: str, bundle: AnalysisBundle, previous: EditScript | None, user
         result = renderer.render(script, bundle, it_dir, music=_music(work))
         update(pid, stage="evaluating")
         log_event(pid, f"Iteration {n}: running guardrails and graders")
-        report = evals.evaluate(n, result, script, bundle, it_dir)
+        report = evals.evaluate(n, result, script, bundle, it_dir, caps)
         (it_dir / "eval.json").write_text(report.model_dump_json(indent=2))
         entry = {"n": n, "score": report.overall, "guardrails_passed": report.guardrails_passed,
                  "summary": report.summary, "video": str(result.path.relative_to(work)),
                  "duration": result.duration, "size": f"{result.width}x{result.height}", "fps": result.fps,
-                 "warnings": result.warnings, "feedback_round": len(user_feedback or [])}
+                 "warnings": result.warnings, "feedback_round": len(user_feedback or []),
+                 "music_credit": result.music_credit}
         history.append(entry)
         update(pid, iterations=history)
         log_event(pid, f"Iteration {n}: score {report.overall:.1f} ({report.summary})")

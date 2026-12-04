@@ -5,7 +5,8 @@ safe fallback otherwise, so the product degrades gracefully instead of failing.
 
   transcribe()          faster-whisper (local)            -> empty transcript fallback
   fetch_reference()     yt-dlp                            -> error telling the user to upload the file
-  generate_clip()       (video-gen API, to be chosen)     -> returns None, director re-plans with raw footage
+  generate_clip()       Kling image-to-video (kling.py)   -> returns None, director re-plans with raw footage
+  music.pick_track()    user upload > Jamendo stock       -> no music
   replace_background()  (matting + gen API, to be chosen) -> returns None, keeps original background
 """
 from __future__ import annotations
@@ -93,12 +94,22 @@ def fetch_reference(url: str, out_dir: Path) -> Path:
 # ----------------------------------------------------------------------------------- generation
 def generate_clip(prompt: str, duration: float, width: int, height: int, fps: float, style_frame: str | None,
                   out: Path) -> Path | None:
-    """Text/image-to-video generation. Provider not chosen yet (pending decision), so returns None."""
-    provider = os.getenv("AVE_VIDEO_GEN_PROVIDER", "")
-    if not provider:
-        log.info("no video generation provider configured; skipping generated clip: %s", prompt[:80])
+    """AI clip via Kling image-to-video, seeded with a real keyframe so it matches the footage.
+
+    The renderer then trims it and conforms resolution, fps, grade and pixel format like any other source.
+    Returns None (and the director re-plans with raw footage) when Kling is not configured or fails.
+    """
+    from . import kling
+
+    if not kling.configured():
+        log.info("Kling not configured (KLING_ACCESS_KEY/KLING_SECRET_KEY); skipping generated clip")
         return None
-    raise NotImplementedError(f"video generation provider '{provider}' adapter not implemented yet")
+    aspect = "9:16" if height > width else "16:9" if width > height else "1:1"
+    try:
+        return kling.image_to_video(prompt, Path(style_frame) if style_frame else None, duration, aspect, out)
+    except kling.KlingError as e:
+        log.warning("Kling generation failed: %s", e)
+        return None
 
 
 def replace_background(src: Path, prompt: str, out: Path) -> Path | None:

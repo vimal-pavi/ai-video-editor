@@ -74,7 +74,8 @@ def test_pipeline(env):
     # Step 3 + guardrails: output exists, right length, no upscale, fps preserved
     out = media.probe(d / "output.mp4")
     assert abs(out.duration - 10) < 1.0
-    assert out.height <= 720 and out.fps == 30 and out.has_audio
+    assert out.height == 1440 and out.width == 810  # 720p crop upscaled x2 (cap) toward 1080x1920 (D7)
+    assert out.fps == 30 and out.has_audio
     assert out.orientation == "portrait"
 
     # Step 4: every iteration was evaluated and the guardrails hold
@@ -85,8 +86,8 @@ def test_pipeline(env):
     pb = json.loads(config.PLAYBOOK_PATH.read_text())
     assert pb["version"] >= 2 and pb["stats"]["projects"] == 1
 
-    # silent middle part never used
-    for it in p["iterations"]:
+    # silent middle part never used (heuristic director; the AI director may use silent B-roll on purpose)
+    for it in ([] if config.llm_enabled() else p["iterations"]):
         s = json.loads((d / f"iter_{it['n']:02d}" / "script.json").read_text())
         for seg in s["segments"]:
             assert not (6.5 < seg["src_start"] < 11.5 and 6.5 < seg["src_end"] < 11.5), seg

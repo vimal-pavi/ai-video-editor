@@ -203,7 +203,7 @@ The output is `EditScript`:
 
 **Guardrails.** All must pass. If any fails, the score is capped below 90.
 - `fps_preserved`
-- `resolution_no_upscale`
+- `resolution_target`: platform size (e.g. 1080×1920); upscaling is allowed but capped at 2× (decision D7)
 - `sharpness_retained`: same crop/zoom applied to the source frame vs the output frame. Ratio must be ≥ 0.8.
 - `audio_present_and_synced`
 - `loudness_standard`
@@ -302,15 +302,15 @@ Numeric statistics are also tracked: iterations to pass, first-attempt vs final 
 
 ---
 
-## 10. Decisions that need your input
+## 10. Decisions
 
-| ID | Decision | Recommendation |
+| ID | Decision | Status |
 |---|---|---|
-| D1 | **Anthropic API key** (powers analysis, director, graders, coach). Without it the app runs in a much weaker heuristic mode | Create a key at console.anthropic.com and add it to the environment (never paste it in chat) |
-| D2 | Budget per video (LLM + GPU). Rough estimate at high effort: $1–4 per project with 2–3 iterations | Agree a ceiling; I'll add cost tracking |
-| D3 | AI video generation provider | Shortlist Veo vs Runway vs Kling on 5 of your real briefs |
-| D4 | Background replacement approach | Start with hosted (Runway); self-host later if volume grows |
-| D5 | Music source (user upload only, stock library API, or AI music) | User upload + a licensed stock API for v1 |
-| D6 | Hosting: where should the web page live (your cloud account / domain)? And a GitHub repo to push this code to | A GitHub repo plus a Cloud Run/Render/Fly account |
-| D7 | Low-resolution 9:16 from 16:9 sources: the guardrail forbids upscaling, so 1080p landscape → 608×1080 vertical. Allow AI upscaling to 1080×1920? | Allow AI super-resolution (it's not "lower quality", and platforms prefer 1080×1920), gated by the sharpness guardrail |
-| D8 | Instagram links often need a logged-in cookie to download | Ask users to upload the file when a link fails, or provide a service account cookie |
+| D1 | Anthropic API key | Received. Live runs verified. Must be added as `ANTHROPIC_API_KEY` on the hosting environment |
+| D2 | Budget per video | Approved (estimate $1–4 per project) |
+| D3 | AI clips | **Kling**, adapter built (`app/providers/kling.py`); needs `KLING_ACCESS_KEY` / `KLING_SECRET_KEY` |
+| D4 | Background replacement | Open: hosted (Runway) vs own (open-source cutout + Kling-generated background) |
+| D5 | Music | User upload + stock (Jamendo adapter, non-commercial-clause tracks excluded); needs `JAMENDO_CLIENT_ID` |
+| D6 | GitHub repo + hosting | Repo: `vimal-pavi/ai-video-editor` (to be created by owner); hosting still open |
+| D7 | Upscaling | Approved: upscale to platform size, capped at 2×, gated by the sharpness guardrail |
+| D8 | Instagram link fallback | Approved: failed links are reported in the UI with a request to upload the file |

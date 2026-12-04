@@ -39,6 +39,9 @@ Write the complete edit script the render engine will execute literally:
 - Keep fps <= source fps; aspect ratio from the brief.
 - Request generated clips / background replacement only when the gap analysis truly needs them and the
   brief allows it; describe them so they match the raw footage's look, lens and lighting.
+Plan only what `render_engine_capabilities` can execute (e.g. no sound effects or AI clips when they are
+unavailable; then keep original audio where it helps). Style every headline/CTA with text_position,
+text_size_pct, text_animation and text_highlight.
 On a revision, fix every failed check and every piece of user feedback explicitly, keep what worked,
 and explain the changes in `director_notes`."""
 
@@ -67,7 +70,7 @@ def footage_map(v: VideoAnalysis, idx: int) -> dict:
 
 
 def write_script(bundle: AnalysisBundle, *, previous: EditScript | None = None, report: EvalReport | None = None,
-                 user_feedback: list[str] | None = None) -> EditScript:
+                 user_feedback: list[str] | None = None, capabilities: dict | None = None) -> EditScript:
     version = (previous.version + 1) if previous else 1
     if config.llm_enabled():
         ctx = {
@@ -84,6 +87,8 @@ def write_script(bundle: AnalysisBundle, *, previous: EditScript | None = None, 
             ctx["eval_report"] = report.model_dump()
         if user_feedback:
             ctx["user_feedback"] = user_feedback
+        if capabilities:
+            ctx["render_engine_capabilities"] = capabilities
         prompt = (f"Learned studio playbook (apply it):\n{playbook_text('director')}\n\n"
                   f"Project context (JSON):\n{json.dumps(ctx, default=str)}")
         try:

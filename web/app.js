@@ -79,7 +79,8 @@ function draw(p) {
     d.classList.toggle("active", i === si && p.status !== "ready");
     d.classList.toggle("done", i < si || p.status === "ready");
   });
-  $("#status-msg").innerHTML = p.status === "failed" ? `<span class="bad">Failed: ${esc(p.error)}</span>` : esc(p.message);
+  $("#status-msg").innerHTML = (p.status === "failed" ? `<span class="bad">Failed: ${esc(p.error)}</span>` : esc(p.message))
+    + (p.link_errors || []).map((e) => `<br><span class="warn">⚠ ${esc(e.url)}: ${esc(e.action)}</span>`).join("");
   $("#events").innerHTML = (p.events || []).slice().reverse().map((e) => `<li>${new Date(e.t * 1000).toLocaleTimeString()} · ${esc(e.msg)}</li>`).join("");
   $("#iters").innerHTML = (p.iterations || []).map((it) =>
     `<li data-n="${it.n}"><b class="${it.score >= 90 && it.guardrails_passed ? "ok" : "warn"}">${it.score.toFixed(1)}</b> · ${esc(it.summary)}${it.feedback_round ? " · after feedback" : ""}${(it.warnings || []).length ? ` <span class="warn" title="${esc(it.warnings.join("\n"))}">⚠</span>` : ""}</li>`).join("");
@@ -112,6 +113,8 @@ async function showIteration(p, n, final = false) {
   $("#player").src = src; $("#download").href = src;
   const it = p.iterations.find((x) => x.n === n);
   $("#score").textContent = `Iteration ${n} · score ${it.score.toFixed(1)} · ${it.size} · ${it.fps}fps · ${it.duration.toFixed(1)}s`;
+  const mc = it.music_credit;
+  $("#music").innerHTML = mc ? `Music: “${esc(mc.title)}” by ${esc(mc.artist)} · <a href="${esc(mc.license)}" target="_blank" rel="noopener">licence</a>` : "";
   const r = await fetch(`/api/projects/${p.id}/iterations/${n}/eval`); const ev = await r.json();
   $("#checks").innerHTML = `<table class="checks">${ev.checks.map((c) => `<tr><td class="${c.passed ? "ok" : "bad"}">${c.passed ? "✓" : "✗"}</td><td><b>${esc(c.name)}</b> <span class="pill">${c.kind}</span><br><span class="hint">${esc(c.detail)}</span>${!c.passed && c.fix ? `<br><i>Fix: ${esc(c.fix)}</i>` : ""}</td><td>${Math.round(c.score)}</td></tr>`).join("")}</table>`;
 }

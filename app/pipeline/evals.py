@@ -1,7 +1,7 @@
 """STEP 4 — guardrails + graders. The video is only shown to the user once it passes.
 
 Guardrails (deterministic, must ALL pass; a failure caps the overall score below the pass mark):
-  fps_preserved, resolution_no_upscale, sharpness_retained, audio_present_and_synced, loudness_standard,
+  fps_preserved, resolution_target, sharpness_retained, audio_present_and_synced, loudness_standard,
   no_black_or_frozen, generated_clips_consistent.
 Graders (scored 0-100, weighted):
   deterministic : duration_match, hook_timing, pacing_match, look_match, caption_coverage
@@ -22,13 +22,18 @@ import numpy as np
 from .. import config, llm, media
 from ..models import AnalysisBundle, CheckResult, EditScript, EvalReport, GraderOutput
 from .learning import playbook_text
-from .renderer import RenderResult, _seg_filter, output_size, preview_frames
+from .renderer import RenderResult, _seg_filter, output_size, preview_frames, upscale_factor
 
 log = logging.getLogger("ave.evals")
 
 
 def _sharp(img: np.ndarray) -> float:
-    return float(media.frame_metrics(img[None])["sharpness"][0])
+    """Detail measure invariant to the colour grade: Laplacian energy normalised by luma contrast.
+
+    (Raw Laplacian variance drops whenever the grade darkens or flattens the image, which is a look
+    choice, not a quality loss.)"""
+    m = media.frame_metrics(img[None])
+    return float(m["sharpness"][0] / max(m["contrast"][0] ** 2, 1.0) * 1000)
 
 
 def _decode_one(cmd_tail: list[str], w: int, h: int) -> np.ndarray | None:
@@ -52,9 +57,10 @@ def sharpness_ratio(result: RenderResult, script: EditScript, bundle: AnalysisBu
         mid_src = seg.src_start + (mid_out - t["out_start"]) * seg.speed
         geo = _seg_filter(seg.model_copy(update={"transition_in": "cut"}), v.tech.width, v.tech.height,
                           result.width, result.height, 1000, script.model_copy(update={"look": type(script.look)()}))
-        geo = ",".join(x for x in geo.split(",") if x.startswith(("crop", "scale", "setsar")))
-        ref = _decode_one(["-ss", f"{mid_src:.3f}", "-i", v.path, "-vf", f"{geo},scale={sw}:{sh}"], sw, sh)
-        out = _decode_one(["-ss", f"{mid_out:.3f}", "-i", str(result.path), "-vf", f"scale={sw}:{sh}"], sw, sh)
+        # same crop as the edit, then BOTH frames go through the identical downscale to sw x sh
+        geo = ",".join(x for x in geo.split(",") if x.startswith("crop"))
+        ref = _decode_one(["-ss", f"{mid_src:.3f}", "-i", v.path, "-vf", f"{geo},scale={sw}:{sh}:flags=area"], sw, sh)
+        out = _decode_one(["-ss", f"{mid_out:.3f}", "-i", str(result.path), "-vf", f"scale={sw}:{sh}:flags=area"], sw, sh)
         if ref is None or out is None:
             continue
         rs = _sharp(ref)
@@ -72,10 +78,12 @@ def guardrails(result: RenderResult, script: EditScript, bundle: AnalysisBundle)
                               detail=f"output {out.fps}fps, planned {script.fps}, source {src_fps}",
                               fix="Render at the source frame rate; never interpolate frames."))
     pw, ph = output_size(script, bundle)
-    ok = (out.width, out.height) == (pw, ph)
-    checks.append(CheckResult(name="resolution_no_upscale", kind="guardrail", passed=ok, score=100 if ok else 0,
-                              detail=f"output {out.width}x{out.height}, allowed max {pw}x{ph}",
-                              fix="Render at the planned resolution without upscaling beyond the source crop."))
+    up = upscale_factor(script, bundle)
+    ok = (out.width, out.height) == (pw, ph) and up <= config.MAX_UPSCALE + 1e-6
+    checks.append(CheckResult(name="resolution_target", kind="guardrail", passed=ok, score=100 if ok else 0,
+                              detail=f"output {out.width}x{out.height}, planned {pw}x{ph}, upscale x{up} "
+                                     f"(max x{config.MAX_UPSCALE})",
+                              fix="Render at the planned resolution; reduce punch-in on footage that is already upscaled."))
     ratio = sharpness_ratio(result, script, bundle)
     ok = ratio is None or ratio >= 0.8
     checks.append(CheckResult(name="sharpness_retained", kind="guardrail", passed=ok,
@@ -176,13 +184,16 @@ Criteria: every explicit requirement (one score each, criterion = the requiremen
 "hook_strength", "reference_style_match", "caption_style_and_readability", "story_coherence",
 "visual_consistency" (generated/added material must not look higher or lower quality than the footage),
 "professional_polish". For anything below 90 give a precise fix the editor can execute
-(timestamps, what to change, by how much)."""
+(timestamps, what to change, by how much), using only what `render_engine_capabilities` can do."""
 
 
-def ai_graders(result: RenderResult, script: EditScript, bundle: AnalysisBundle, frames_dir: Path) -> list[CheckResult]:
+def ai_graders(result: RenderResult, script: EditScript, bundle: AnalysisBundle, frames_dir: Path,
+               capabilities: dict | None = None) -> list[CheckResult]:
     if not config.llm_enabled():
         return []
-    frames = preview_frames(result.path, frames_dir)
+    # extra frames just after every cut, so short transitions (flash, zoom punch) and text pop-ins are visible
+    frames = preview_frames(result.path, frames_dir,
+                            extra=[t["out_start"] + 0.07 for t in result.timeline[1:]][:14])
     content: list[dict] = []
     for t, f in frames:
         content.append({"type": "text", "text": f"Output frame at {t:.2f}s"})
@@ -195,6 +206,7 @@ def ai_graders(result: RenderResult, script: EditScript, bundle: AnalysisBundle,
                                                                      "captions_text": " ".join(c["w"] for c in result.captions)[:3000],
                                                                      "render_warnings": result.warnings},
         "references": [{"summary": r.summary, "style": r.style.model_dump()} for r in bundle.references],
+        "render_engine_capabilities": capabilities or {},
     }
     content.append({"type": "text", "text": f"Context:\n{json.dumps(ctx, default=str)}\n\nGrader lessons:\n"
                                             f"{playbook_text('grader')}"})
@@ -208,9 +220,10 @@ def ai_graders(result: RenderResult, script: EditScript, bundle: AnalysisBundle,
                         detail=s.evidence, fix=s.fix) for s in out.scores]
 
 
-def evaluate(iteration: int, result: RenderResult, script: EditScript, bundle: AnalysisBundle, work: Path) -> EvalReport:
+def evaluate(iteration: int, result: RenderResult, script: EditScript, bundle: AnalysisBundle, work: Path,
+             capabilities: dict | None = None) -> EvalReport:
     checks = guardrails(result, script, bundle) + deterministic_graders(result, script, bundle) \
-        + ai_graders(result, script, bundle, work / "eval_frames")
+        + ai_graders(result, script, bundle, work / "eval_frames", capabilities)
     graders = [c for c in checks if c.kind == "grader"]
     overall = sum(c.score * c.weight for c in graders) / max(sum(c.weight for c in graders), 1e-6)
     g_ok = all(c.passed for c in checks if c.kind == "guardrail")

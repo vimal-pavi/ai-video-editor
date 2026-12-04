@@ -39,7 +39,11 @@ To run the whole pipeline offline with heuristics instead of the LLM, set `AVE_L
 | `AVE_MAX_UPLOAD_BYTES` | 1 GB | Per-file upload limit |
 | `AVE_DATA_DIR` | `./data` | Projects and learned playbook |
 | `AVE_WHISPER_MODEL` | `small` | faster-whisper model size |
-| `AVE_VIDEO_GEN_PROVIDER`, `AVE_BG_PROVIDER` | — | Pending provider decisions |
+| `AVE_ALLOW_UPSCALE`, `AVE_MAX_UPSCALE` | `1`, `2.0` | Upscale to platform size, capped |
+| `KLING_ACCESS_KEY`, `KLING_SECRET_KEY` | — | Kling AI clip generation |
+| `KLING_API_BASE`, `KLING_VIDEO_MODEL`, `KLING_MODE` | Singapore endpoint, `kling-v2-1`, `pro` | Kling options |
+| `JAMENDO_CLIENT_ID` | — | Stock music when the user uploads none |
+| `AVE_BG_PROVIDER` | — | Background replacement (pending decision) |
 
 ## Layout
 
