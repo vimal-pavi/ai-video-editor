@@ -39,6 +39,11 @@ class RenderResult:
     music_credit: dict | None = None
 
 
+def _runway():
+    from ..providers import runway
+    return runway
+
+
 def capabilities(user_music: bool) -> dict:
     """What the editing engine can execute right now. Given to the director (so it never plans
     something unrenderable) and to the grader (so its fixes are executable)."""
@@ -55,7 +60,8 @@ def capabilities(user_music: bool) -> dict:
         "music_ducking_under_voice": True,
         "sound_effects": "NOT available yet",
         "generated_clips_kling": kling.configured(),
-        "background_replacement": False,
+        "background_replacement_runway": _runway().configured(),
+        "background_replacement_max_segment_s": _runway().max_seconds(),
         "max_upscale": config.MAX_UPSCALE if config.ALLOW_UPSCALE else 1.0,
         "loudness_master": "-14 LUFS / -1 dBTP automatic",
     }
@@ -260,8 +266,6 @@ def render(script: EditScript, bundle: AnalysisBundle, work: Path, music: Path |
             gen_paths[g.id] = p
         else:
             warnings.append(f"Generated clip '{g.id}' skipped: Kling not configured or generation failed.")
-    if script.background_replacement:
-        warnings.append("Background replacement requested but no background provider configured; kept original.")
 
     parts, timeline, t = [], [], 0.0
     for i, seg in enumerate(script.segments):
@@ -277,6 +281,16 @@ def render(script: EditScript, bundle: AnalysisBundle, work: Path, music: Path |
             src, tech = Path(v.path), v.tech
         out = work / f"seg_{i:03d}.mp4"
         d = render_segment(seg, src, tech.has_audio, tech.width, tech.height, out, out_w, out_h, fps, script)
+        if seg.replace_background and script.background_replacement:
+            rw = _runway()
+            if not rw.configured():
+                warnings.append(f"Segment {seg.id}: background kept (Runway not configured).")
+            else:
+                try:
+                    swapped = rw.replace_background(out, script.background_replacement, work / f"seg_{i:03d}_bg.mp4")
+                    swapped.replace(out)
+                except rw.RunwayError as e:
+                    warnings.append(f"Segment {seg.id}: background kept ({e}).")
         parts.append(out)
         timeline.append({"segment": seg.id, "source": seg.source, "src_start": seg.src_start, "src_end": seg.src_end,
                          "speed": seg.speed, "out_start": round(t, 3), "out_end": round(t + d, 3), "role": seg.role,

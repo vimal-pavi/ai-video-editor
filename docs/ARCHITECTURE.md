@@ -309,7 +309,7 @@ Numeric statistics are also tracked: iterations to pass, first-attempt vs final 
 | D1 | Anthropic API key | Received. Live runs verified. Must be added as `ANTHROPIC_API_KEY` on the hosting environment |
 | D2 | Budget per video | Approved (estimate $1–4 per project) |
 | D3 | AI clips | **Kling**, adapter built (`app/providers/kling.py`); needs `KLING_ACCESS_KEY` / `KLING_SECRET_KEY` |
-| D4 | Background replacement | Open: hosted (Runway) vs own (open-source cutout + Kling-generated background) |
+| D4 | Background replacement | Parked. Runway adapter exists but is inactive (no key); director never plans background swaps |
 | D5 | Music | User upload + stock (Jamendo adapter, non-commercial-clause tracks excluded); needs `JAMENDO_CLIENT_ID` |
 | D6 | GitHub repo + hosting | Repo: `vimal-pavi/ai-video-editor` (to be created by owner); hosting still open |
 | D7 | Upscaling | Approved: upscale to platform size, capped at 2×, gated by the sharpness guardrail |

@@ -43,7 +43,7 @@ To run the whole pipeline offline with heuristics instead of the LLM, set `AVE_L
 | `KLING_ACCESS_KEY`, `KLING_SECRET_KEY` | — | Kling AI clip generation |
 | `KLING_API_BASE`, `KLING_VIDEO_MODEL`, `KLING_MODE` | Singapore endpoint, `kling-v2-1`, `pro` | Kling options |
 | `JAMENDO_CLIENT_ID` | — | Stock music when the user uploads none |
-| `AVE_BG_PROVIDER` | — | Background replacement (pending decision) |
+| `RUNWAY_API_KEY` (`RUNWAY_MODEL`, `RUNWAY_MAX_SECONDS`) | — (`gen4_aleph`, `5`) | Background replacement via Runway |
 
 ## Layout
 

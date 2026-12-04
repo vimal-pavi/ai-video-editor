@@ -7,7 +7,7 @@ safe fallback otherwise, so the product degrades gracefully instead of failing.
   fetch_reference()     yt-dlp                            -> error telling the user to upload the file
   generate_clip()       Kling image-to-video (kling.py)   -> returns None, director re-plans with raw footage
   music.pick_track()    user upload > Jamendo stock       -> no music
-  replace_background()  (matting + gen API, to be chosen) -> returns None, keeps original background
+  runway.replace_background()  Runway gen4_aleph video-to-video -> keeps original background on failure
 """
 from __future__ import annotations
 
@@ -110,12 +110,3 @@ def generate_clip(prompt: str, duration: float, width: int, height: int, fps: fl
     except kling.KlingError as e:
         log.warning("Kling generation failed: %s", e)
         return None
-
-
-def replace_background(src: Path, prompt: str, out: Path) -> Path | None:
-    """Subject matting + generated background. Provider pending decision, so returns None."""
-    provider = os.getenv("AVE_BG_PROVIDER", "")
-    if not provider:
-        log.info("no background provider configured; keeping original background")
-        return None
-    raise NotImplementedError(f"background provider '{provider}' adapter not implemented yet")

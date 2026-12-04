@@ -217,6 +217,8 @@ class Segment(BaseModel):
     text_size_pct: float = Field(9.0, ge=3, le=16, description="headline height as % of frame height")
     text_animation: Literal["pop", "fade", "slide_up", "none"] = "pop"
     text_highlight: list[str] = Field([], description="words of on_screen_text drawn in the highlight colour")
+    replace_background: bool = Field(False, description="apply the script's background_replacement to this segment "
+                                                        "(segment must be <= 5s)")
     purpose: str = ""
 
 
