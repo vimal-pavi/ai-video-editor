@@ -451,25 +451,30 @@ def render(script: EditScript, bundle: AnalysisBundle, work: Path, music: Path |
         vlabel, n_in = "vp", n_in + 1
     graph.append(f"[{vlabel}]format={enc.pix_fmt}[v]")
 
-    has_speech = bool(words)
+    # where someone is talking: transcript words if we have them, otherwise the original audio's activity
+    if words:
+        speech = audio_fx.merge_regions([(a, b) for _, a, b in words])
+    else:
+        speech = audio_fx.speech_regions_from_audio(joined, t)
+    has_speech = bool(speech)
     # voice levelled first so the music/SFX balance is the same for every source
     graph.append("[0:a]aresample=48000,aformat=channel_layouts=stereo,loudnorm=I=-16:TP=-2:LRA=11[vn]")
     mix = ["[vn]"]
     if music is not None and music.exists():
-        bed_db = max(-14.0, min(-3.0, script.music_volume_db)) if has_speech else 0.0
-        cmd += ["-stream_loop", "-1", "-i", str(music.resolve())]
-        chain = (f"[{n_in}:a]aresample=48000,aformat=channel_layouts=stereo,loudnorm=I=-16:LRA=11,volume={bed_db:.1f}dB,"
-                 + ("equalizer=f=2500:t=q:w=1.2:g=-4," if has_speech else "")  # leave room for the voice
-                 + f"afade=t=in:d=0.4,afade=t=out:st={max(t - 1.5, 0):.2f}:d=1.5")
-        n_in += 1
+        # music bed rendered with a deterministic ducking curve relative to the voice level: it sits
+        # `music_volume_db` under the voice while someone speaks and rises 7 dB between phrases
+        under = max(-15.0, min(-6.0, script.music_volume_db))
+        bed, mix_info = audio_fx.build_music_bed(music, t, speech, under, min(under + 7.0, -2.0),
+                                                 work / "music_bed.wav")
+        if music_credit is not None:
+            music_credit = {**music_credit, "mix": mix_info}
+        cmd += ["-i", str(bed.resolve())]
+        chain = f"[{n_in}:a]aresample=48000,aformat=channel_layouts=stereo"
         if has_speech:
-            # music ducks ~8 dB under speech (sidechain), comes back up between phrases
-            graph.append(f"{chain}[m];[vn]asplit=2[vo][sc];"
-                         f"[m][sc]sidechaincompress=threshold=0.03:ratio=2.5:knee=4:attack=15:release=350[md]")
-            mix = ["[vo]", "[md]"]
-        else:
-            graph.append(f"{chain}[md]")
-            mix = ["[vn]", "[md]"]
+            chain += ",equalizer=f=2500:t=q:w=1.2:g=-3"  # leave room for the voice's presence band
+        graph.append(f"{chain}[md]")
+        n_in += 1
+        mix = ["[vn]", "[md]"]
     if sfx_track is not None:
         cmd += ["-i", str(sfx_track.resolve())]
         graph.append(f"[{n_in}:a]aresample=48000,aformat=channel_layouts=stereo[sx]")
@@ -477,7 +482,7 @@ def render(script: EditScript, bundle: AnalysisBundle, work: Path, music: Path |
         n_in += 1
     master = "loudnorm=I=-14:TP=-1.0:LRA=11,aresample=48000"
     if len(mix) > 1:
-        graph.append(f"{''.join(mix)}amix=inputs={len(mix)}:duration=first:normalize=0,{master}[a]")
+        graph.append(f"{''.join(mix)}amix=inputs={len(mix)}:duration=longest:normalize=0,{master}[a]")
     else:
         graph.append(f"{mix[0]}{master}[a]")
     cmd += ["-filter_complex", ";".join(graph), "-map", "[v]", "-map", "[a]"]

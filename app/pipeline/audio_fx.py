@@ -408,3 +408,123 @@ def build_sfx_track(events: list[tuple[float, str, float]], duration: float, out
         w.setframerate(SR)
         w.writeframes(data.tobytes())
     return out
+
+
+# ----------------------------------------------------------------------------------- music bed (deterministic ducking)
+import re as _re
+import subprocess as _sp
+
+
+def loudness_lufs(path: Path, duration: float | None = None, loop: bool = False) -> float | None:
+    """Integrated loudness (EBU R128) of a file, optionally looped/trimmed to `duration`."""
+    cmd = ["ffmpeg", "-nostats", "-hide_banner"]
+    if loop:
+        cmd += ["-stream_loop", "-1"]
+    cmd += ["-i", str(path)]
+    if duration:
+        cmd += ["-t", f"{duration:.3f}"]
+    cmd += ["-vn", "-af", "ebur128=framelog=quiet", "-f", "null", "-"]
+    p = _sp.run(cmd, capture_output=True)
+    m = _re.findall(r"I:\s+(-?[\d.]+|-inf) LUFS", p.stderr.decode(errors="replace"))
+    if not m or m[-1] == "-inf":
+        return None
+    v = float(m[-1])
+    return v if v > -70 else None
+
+
+def decode_stereo(path: Path, duration: float, loop: bool = True) -> np.ndarray:
+    cmd = ["ffmpeg", "-v", "error"] + (["-stream_loop", "-1"] if loop else []) + [
+        "-i", str(path), "-t", f"{duration:.3f}", "-vn", "-ac", "2", "-ar", str(SR), "-f", "f32le", "-"]
+    p = _sp.run(cmd, capture_output=True, check=True)
+    x = np.frombuffer(p.stdout, dtype="<f4").reshape(-1, 2).astype(np.float64)
+    n = int(round(duration * SR))
+    if len(x) < n:
+        x = np.vstack([x, np.zeros((n - len(x), 2))])
+    return x[:n]
+
+
+def merge_regions(spans: list[tuple[float, float]], gap: float = 0.45, min_len: float = 0.15) -> list[tuple[float, float]]:
+    out: list[list[float]] = []
+    for a, b in sorted(spans):
+        if out and a - out[-1][1] <= gap:
+            out[-1][1] = max(out[-1][1], b)
+        else:
+            out.append([a, b])
+    return [(a, b) for a, b in out if b - a >= min_len]
+
+
+def speech_regions_from_audio(path: Path, duration: float) -> list[tuple[float, float]]:
+    """Where the original audio is active (used when there is no transcript): 50 ms RMS gate."""
+    try:
+        x = decode_stereo(path, duration, loop=False).mean(axis=1)
+    except Exception:  # noqa: BLE001 - no audio stream
+        return []
+    hop = SR // 20
+    k = len(x) // hop
+    if k == 0:
+        return []
+    rms = np.sqrt((x[: k * hop].reshape(k, hop) ** 2).mean(axis=1) + 1e-12)
+    db = 20 * np.log10(rms)
+    if db.max() < -50:
+        return []
+    gate = max(-45.0, float(np.percentile(db, 95)) - 20)
+    spans, start = [], None
+    for i, on in enumerate(db > gate):
+        if on and start is None:
+            start = i
+        elif not on and start is not None:
+            spans.append((start / 20, i / 20))
+            start = None
+    if start is not None:
+        spans.append((start / 20, k / 20))
+    return merge_regions(spans, gap=0.4, min_len=0.2)
+
+
+def duck_gain_db(duration: float, regions: list[tuple[float, float]], under_db: float, gap_db: float,
+                 rate: int = 100) -> np.ndarray:
+    """Gain curve (dB, at `rate` Hz): `gap_db` between phrases, `under_db` while someone speaks.
+    Dips 0.12 s before a phrase (fast), comes back 0.35 s after it (slow, no pumping on short gaps)."""
+    n = int(duration * rate) + 2
+    target = np.full(n, gap_db)
+    for a, b in regions:
+        target[max(0, int((a - 0.12) * rate)):min(n, int((b + 0.35) * rate) + 1)] = under_db
+    g = np.empty(n)
+    cur = target[0]
+    down, up = 1 - np.exp(-1 / (0.04 * rate)), 1 - np.exp(-1 / (0.25 * rate))
+    for i in range(n):
+        cur += (target[i] - cur) * (down if target[i] < cur else up)
+        g[i] = cur
+    return g
+
+
+def build_music_bed(music: Path, duration: float, regions: list[tuple[float, float]], under_db: float,
+                    gap_db: float, out: Path, voice_lufs: float = -16.0) -> tuple[Path, dict]:
+    """Music looped to the video length, levelled to the voice's loudness, then ducked by a known amount.
+    Levels are relative to the (loudness-normalised) voice, so `under_db=-10` means 10 dB under the voice."""
+    lufs = loudness_lufs(music, duration, loop=True)
+    x = decode_stereo(music, duration, loop=True)
+    base = (voice_lufs - lufs) if lufs is not None else 0.0
+    base = min(base, 30.0)  # near-silent track: don't blow up the noise floor
+    if regions:
+        g = duck_gain_db(duration, regions, under_db, gap_db)
+        curve = np.interp(np.arange(len(x)) / SR, np.arange(len(g)) / 100, g)
+    else:
+        curve = np.zeros(len(x))  # no voice: music is the soundtrack
+    y = x * (10 ** ((base + curve) / 20))[:, None]
+    fi, fo = int(0.4 * SR), int(1.5 * SR)
+    y[:fi] *= np.linspace(0, 1, fi)[:, None] if len(y) >= fi else 1
+    if len(y) > fo:
+        y[-fo:] *= np.linspace(1, 0, fo)[:, None]
+    peak = np.abs(y).max()
+    if peak > 0.98:  # soft-limit only the rare overs; the master loudnorm sets the final level
+        y = np.tanh(y / 0.98) * 0.98
+    data = (np.clip(y, -1, 1) * 32767).astype("<i2")
+    with wave.open(str(out), "wb") as w:
+        w.setnchannels(2)
+        w.setsampwidth(2)
+        w.setframerate(SR)
+        w.writeframes(data.tobytes())
+    sp = sum(b - a for a, b in regions)
+    return out, {"music_lufs_in": lufs, "under_voice_db": round(under_db, 1) if regions else None,
+                 "between_phrases_db": round(gap_db, 1) if regions else 0.0,
+                 "speech_seconds": round(sp, 1)}

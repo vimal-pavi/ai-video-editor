@@ -277,7 +277,7 @@ class EditScript(BaseModel):
     music_source: Literal["auto", "reference", "generated", "stock", "none"] = Field(
         "auto", description="auto = user upload > music from the reference video (if it is music, not speech) > "
                             "stock > generated music bed")
-    music_volume_db: float = Field(-6, description="music bed level relative to loudness-normalised voice, -14..-3 (ducked further under speech)")
+    music_volume_db: float = Field(-10, description="how many dB the music sits under the voice while someone speaks, -15..-6 (rises 7 dB between phrases)")
     progress_bar: bool = Field(False, description="thin animated progress bar (retention device for ads)")
     cta_card: str = Field("", description="text of an animated, pulsing call-to-action button at the end; empty = none")
     skills_used: list[str] = Field([], description="ids of editing skills from the skills catalog applied in this cut")

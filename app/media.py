@@ -249,3 +249,13 @@ def ffmpeg_problems() -> list[str]:
     probs += [f"ffmpeg filter '{f}' missing" for f in REQUIRED_FILTERS if f not in have_f]
     probs += [f"ffmpeg encoder '{e}' missing" for e in REQUIRED_ENCODERS if e not in have_e]
     return probs
+
+
+def stream_duration(path, kind: str = "a") -> float:
+    """Duration of the first audio ("a") or video ("v") stream; decodes if the container doesn't say."""
+    p = run(["ffprobe", "-v", "error", "-select_streams", f"{kind}:0", "-show_entries", "stream=duration",
+             "-of", "default=nw=1:nk=1", str(path)], check=False)
+    try:
+        return float(p.stdout.decode().strip().splitlines()[0])
+    except (ValueError, IndexError):
+        return 0.0

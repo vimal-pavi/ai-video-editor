@@ -143,9 +143,12 @@ def guardrails(result: RenderResult, script: EditScript, bundle: AnalysisBundle)
                               detail=f"vs source: {cf}" if cf else "no comparable frames",
                               fix="Reset the look to neutral (contrast 1, saturation 1, brightness 0): the output "
                                   "must keep the footage's original colour and contrast."))
-    a_ok = out.has_audio and abs(out.duration - result.duration) < 0.15
+    a_dur = media.stream_duration(result.path, "a") if out.has_audio else 0.0
+    v_dur = media.stream_duration(result.path, "v") or out.duration
+    a_ok = out.has_audio and abs(a_dur - v_dur) < 0.15 and abs(out.duration - result.duration) < 0.15
     checks.append(CheckResult(name="audio_present_and_synced", kind="guardrail", passed=a_ok, score=100 if a_ok else 0,
-                              detail=f"audio={out.has_audio}, duration {out.duration:.2f}s vs timeline {result.duration:.2f}s",
+                              detail=f"audio={out.has_audio}, audio track {a_dur:.2f}s, video track {v_dur:.2f}s, "
+                                     f"timeline {result.duration:.2f}s",
                               fix="Keep audio and video trimmed from the same in/out points."))
     ld = media.loudness(result.path)
     li, tp = ld["integrated_lufs"], ld["true_peak"]
@@ -211,11 +214,22 @@ def deterministic_graders(result: RenderResult, script: EditScript, bundle: Anal
         checks.append(CheckResult(name="caption_coverage", kind="grader", weight=1.0, passed=spoken > 0,
                                   score=100 if spoken else 0, detail=f"{spoken} caption words burned",
                                   fix="Burn captions for all speech."))
-    has_music = bool(result.music_credit)
-    checks.append(CheckResult(name="music_present", kind="grader", weight=1.0, passed=has_music,
-                              score=100 if has_music else 0,
-                              detail=(result.music_credit or {}).get("title", "no music"),
-                              fix="Add a music bed: set music_source to auto and choose a music_mood."))
+    mc = result.music_credit or {}
+    mixinfo = mc.get("mix") or {}
+    under = mixinfo.get("under_voice_db")
+    has_music = bool(mc) and mixinfo.get("music_lufs_in") is not None
+    audible = has_music and (under is None or under >= -16)
+    if not mc:
+        detail = "no music"
+    elif not has_music:
+        detail = f"{mc.get('title', 'music')} is silent"
+    else:
+        detail = mc.get("title", "music") + (f"; sits {abs(under):.0f} dB under the voice while speaking, "
+                                              f"{abs(mixinfo.get('between_phrases_db', 0)):.0f} dB under between "
+                                              f"phrases" if under is not None else "; no speech, music is the soundtrack")
+    checks.append(CheckResult(name="music_present", kind="grader", weight=1.0, passed=audible,
+                              score=100 if audible else 0, detail=detail,
+                              fix="Add an audible music bed: music_source auto, a music_mood, music_volume_db -10."))
     return checks
 
 

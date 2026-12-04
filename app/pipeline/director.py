@@ -45,8 +45,9 @@ Write the complete edit script the render engine will execute literally:
   transcript that carry the message: numbers, offers, results, emotions). Keep sound effects on unless the tone
   is serious; pick sfx_volume_db so they are cute, not loud (-12..-6).
 - MUSIC: there must be a fitting music bed. Set music_mood and music_source ("auto" uses the reference video's
-  music when it is music, otherwise an original track). Voice must stay clearly audible: music_volume_db -8..-5
-  (it ducks a further ~8 dB under speech automatically).
+  music when it is music, otherwise an original track). music_volume_db is how far the music
+  sits UNDER the voice while someone speaks (-15..-6, default -10: clearly audible but the words stay on top);
+  it rises 7 dB between phrases automatically. Never set music_source "none" unless the user asked for no music.
 - Use the editing SKILLS catalog: choose the skills that fit this video, apply each through the fields named in
   its `how`, and list their ids in `skills_used`. Typical ad: hook_first, silence_cut, filler_retake_cut,
   jump_cut_punch_in, kinetic_captions, keyword_emphasis, animated_headline, sfx_design, music_bed_ducking,
@@ -118,6 +119,12 @@ def write_script(bundle: AnalysisBundle, *, previous: EditScript | None = None, 
 
 
 # ----------------------------------------------------------------------------------- safety net
+def _no_music_requested(bundle: AnalysisBundle) -> bool:
+    b = bundle.brief
+    txt = " ".join([b.music, b.verbatim, *b.must_avoid]).lower()
+    return any(k in txt for k in ("no music", "without music", "no background music", "no bgm", "music: none"))
+
+
 def sanitize(s: EditScript, bundle: AnalysisBundle) -> EditScript:
     """Clamp the script to physically valid values so the renderer can never be asked the impossible."""
     src_fps = min((v.tech.fps for v in bundle.raw if v.tech.fps), default=30) or 30
@@ -145,7 +152,9 @@ def sanitize(s: EditScript, bundle: AnalysisBundle) -> EditScript:
     lk.warmth = min(max(lk.warmth, -0.05), 0.05)
     lk.sharpen = min(max(lk.sharpen, 0.0), 0.5)
     lk.vignette = False
-    s.music_volume_db = min(max(s.music_volume_db, -14.0), -3.0)
+    s.music_volume_db = min(max(s.music_volume_db, -15.0), -6.0)
+    if s.music_source == "none" and not _no_music_requested(bundle):
+        s.music_source = "auto"  # the user wants a music bed unless they said otherwise
     c = s.captions
     c.sfx_volume_db = min(max(c.sfx_volume_db, -20.0), -3.0)
     c.palette = [x for x in c.palette if isinstance(x, str) and len(x) == 7 and x.startswith("#")][:5]
@@ -238,7 +247,7 @@ def heuristic_script(bundle: AnalysisBundle, previous: EditScript | None = None,
             if c.name == "caption_readability":
                 caps.size_pct = min(caps.size_pct + 1.0, 9)
 
-    music_db = previous.music_volume_db if previous else -6.0
+    music_db = previous.music_volume_db if previous else -10.0
     fb = " ".join(user_feedback or []).lower()
     if fb and segs:  # keyword understanding of feedback (the LLM director handles free-form feedback)
         if any(k in fb for k in ("hook", "punch", "opening", "start")):
@@ -256,10 +265,11 @@ def heuristic_script(bundle: AnalysisBundle, previous: EditScript | None = None,
         if any(k in fb for k in ("boring", "plain", "static", "fun", "vibe", "motion")):
             caps.vibe = "fun" if caps.vibe in ("clean", "luxury", "emotional") else "hype"
             caps.animations = []
-        if "music" in fb and any(k in fb for k in ("louder", "more music", "low", "quiet")):
-            music_db = -4.0
-        if "music" in fb and any(k in fb for k in ("softer", "too loud", "lower")):
-            music_db = -10.0
+        if "music" in fb and any(k in fb for k in ("softer", "too loud", "lower", "quieter", "less music")):
+            music_db = max(-15.0, music_db - 3.0)
+        elif "music" in fb and any(k in fb for k in ("louder", "more music", "too low", "too quiet", "can't hear",
+                                                      "cant hear", "not audible", "no music", "missing")):
+            music_db = min(-6.0, music_db + 3.0)
 
     # skills: motion + structure
     for i, sg in enumerate(segs):

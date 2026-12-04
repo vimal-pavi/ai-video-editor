@@ -93,7 +93,8 @@ def test_pipeline(env):
     p = orchestrator.load(pid)
     assert p["status"] == "review" and len(p["iterations"]) == 2, p.get("trace")
     s2 = json.loads((d / "iter_02" / "script.json").read_text())
-    assert s2["music_volume_db"] > -6 or config.llm_enabled()
+    s1 = json.loads((d / "iter_01" / "script.json").read_text())
+    assert s2["music_volume_db"] > s1["music_volume_db"] or config.llm_enabled()
     orchestrator.approve(pid, 2)
     import time
     for _ in range(120):
