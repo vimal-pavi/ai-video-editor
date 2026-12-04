@@ -5,6 +5,20 @@ import os
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
+
+
+def _load_dotenv(path: Path) -> None:
+    """Read KEY=VALUE lines from .env (created by the setup script; never committed)."""
+    if not path.exists():
+        return
+    for line in path.read_text().splitlines():
+        line = line.strip()
+        if line and not line.startswith("#") and "=" in line:
+            k, v = line.split("=", 1)
+            os.environ.setdefault(k.strip(), v.strip().strip('"').strip("'"))
+
+
+_load_dotenv(ROOT / ".env")
 DATA_DIR = Path(os.getenv("AVE_DATA_DIR", ROOT / "data"))
 PROJECTS_DIR = DATA_DIR / "projects"
 PLAYBOOK_PATH = DATA_DIR / "playbook.json"

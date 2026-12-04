@@ -12,21 +12,14 @@ You only see the video after it passes the quality checks. Then you can rate it 
 
 The full design is in [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
 
-## Run it
+## Run it on your computer
 
-Requirements: Python 3.11+, ffmpeg with libass (`apt install ffmpeg`).
+**Mac:** open Terminal in this folder and run `./start.sh`
+**Windows:** open PowerShell in this folder and run `powershell -ExecutionPolicy Bypass -File start.ps1`
 
-```bash
-pip install -r requirements.txt
-export ANTHROPIC_API_KEY=...        # powers analysis, director, graders and coach
-# optional: pip install faster-whisper   (speech-to-text for captions and filler/repeat removal)
-# optional: pip install yt-dlp           (reference links)
-uvicorn app.main:app --host 0.0.0.0 --port 8000
-```
+The script installs what's missing (ffmpeg, Python packages), asks once for your Anthropic API key (stored only in a local `.env` file, never committed), starts the app and opens http://localhost:8000.
 
-Then open http://localhost:8000.
-
-To run the whole pipeline offline with heuristics instead of the LLM, set `AVE_LLM=mock`. Tests use this mode.
+Manual alternative: `pip install -r requirements.txt`, put `ANTHROPIC_API_KEY=...` in `.env`, then `uvicorn app.main:app --port 8000`. Set `AVE_LLM=mock` to run offline with heuristics (the tests use this).
 
 ## Configuration (env vars)
 
