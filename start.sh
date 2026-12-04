@@ -10,8 +10,21 @@ if ! command -v ffmpeg >/dev/null 2>&1; then
     echo "ffmpeg is missing. Install Homebrew from https://brew.sh then run this script again."; exit 1
   fi
 fi
-PY=$(command -v python3 || true)
-if [ -z "$PY" ]; then echo "Python 3 is missing. Install it from https://www.python.org/downloads/ and run again."; exit 1; fi
+# Need Python 3.10+ (the Mac's built-in python3 is often 3.9)
+PY=""
+for c in python3.13 python3.12 python3.11 python3.10 python3; do
+  if command -v "$c" >/dev/null 2>&1 && "$c" -c 'import sys; sys.exit(0 if sys.version_info >= (3,10) else 1)' 2>/dev/null; then
+    PY=$(command -v "$c"); break
+  fi
+done
+if [ -z "$PY" ]; then
+  if command -v brew >/dev/null 2>&1; then
+    echo "Installing Python 3.12 with Homebrew..."; brew install python@3.12; PY="$(brew --prefix)/bin/python3.12"
+  else
+    echo "Python 3.10+ is missing. Install Homebrew from https://brew.sh then run this script again."; exit 1
+  fi
+fi
+echo "Using $("$PY" --version)"
 
 if [ ! -d .venv ]; then echo "Creating Python environment (first run only)..."; "$PY" -m venv .venv; fi
 source .venv/bin/activate
