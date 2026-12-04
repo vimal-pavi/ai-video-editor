@@ -70,10 +70,19 @@
           <p id="music" class="hint"></p>
         </div>
         <div id="feedback-card" class="card hidden">
-          <h2>What should change?</h2>
+          <h2>Your review</h2>
+          <p class="hint" id="review-base"></p>
           <div class="stars" id="stars"></div>
-          <textarea id="fb-text" rows="3" placeholder="e.g. Make the hook punchier, captions smaller, cut the part where I look away"></textarea>
-          <button id="fb-send" class="primary small">Send feedback</button>
+          <label for="fb-text"><b>What would you like changed?</b> (optional)</label>
+          <textarea id="fb-text" rows="3" placeholder="e.g. Hook punchier, music a bit louder, more fun captions, cut the part where I look away"></textarea>
+          <div id="sugg-wrap" class="hidden">
+            <p><b>Our suggestions</b> <span class="hint">from the quality checks; untick any you don't want</span></p>
+            <ul id="suggestions" class="sugg"></ul>
+          </div>
+          <div class="row">
+            <button id="fb-send" class="primary small">Make improved version</button>
+            <button id="approve" class="small">✓ Approve this version</button>
+          </div>
         </div>
       </div>
       <div>

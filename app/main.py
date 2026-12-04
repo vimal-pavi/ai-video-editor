@@ -108,18 +108,34 @@ def get_video(pid: str, iteration: int | None = None):
 
 
 @app.post("/api/projects/{pid}/feedback")
-def feedback(pid: str, text: str = Form(""), rating: int | None = Form(None)):
+def feedback(pid: str, text: str = Form(""), rating: int | None = Form(None), improve: bool = Form(False),
+             base_iteration: int | None = Form(None), suggestions: str | None = Form(None)):
+    """Improve the video (with the user's notes and/or the grader suggestions they ticked), or just rate it."""
     d = orchestrator.load(_check(pid))
     if d["status"] == "running":
         raise HTTPException(409, "project is still processing")
     if rating is not None and not 1 <= rating <= 5:
         raise HTTPException(400, "rating must be 1-5")
-    if text.strip():
-        orchestrator.start_revision(pid, text.strip(), rating)
+    picked = None if suggestions is None else [x for x in suggestions.split(",") if x]
+    if text.strip() or improve:
+        orchestrator.start_revision(pid, text.strip(), rating, base_iteration, picked)
         return {"ok": True, "revising": True}
     if rating is not None:
         orchestrator.rate(pid, rating)
     return {"ok": True, "revising": False}
+
+
+@app.post("/api/projects/{pid}/approve")
+def approve(pid: str, iteration: int | None = Form(None), rating: int | None = Form(None)):
+    d = orchestrator.load(_check(pid))
+    if rating is not None and 1 <= rating <= 5:
+        orchestrator.update(pid, ratings=d.get("ratings", []) + [rating])
+    if d["status"] == "running":
+        raise HTTPException(409, "project is still processing")
+    try:
+        return orchestrator.approve(pid, iteration)
+    except ValueError as e:
+        raise HTTPException(400, str(e))
 
 
 @app.get("/api/playbook")

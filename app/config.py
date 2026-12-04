@@ -41,14 +41,15 @@ def llm_enabled() -> bool:
 
 # Quality loop (Step 4)
 PASS_THRESHOLD = float(os.getenv("AVE_PASS_THRESHOLD", "90"))
-MAX_ITERATIONS = int(os.getenv("AVE_MAX_ITERATIONS", "4"))
+# Iterations per round. 1 = the user reviews every version and decides whether to make an improved one.
+MAX_ITERATIONS = int(os.getenv("AVE_MAX_ITERATIONS", "1"))
 
 # Analysis sampling
 SAMPLE_FPS = float(os.getenv("AVE_SAMPLE_FPS", "4"))
 MAX_KEYFRAMES_PER_VIDEO = int(os.getenv("AVE_MAX_KEYFRAMES", "24"))
 
 # Rendering
-RENDER_CRF = int(os.getenv("AVE_RENDER_CRF", "17"))  # visually lossless-ish: guardrail "quality never drops"
+RENDER_CRF = int(os.getenv("AVE_RENDER_CRF", "16"))  # visually lossless-ish: guardrail "quality never drops"
 RENDER_PRESET = os.getenv("AVE_RENDER_PRESET", "medium")
 CAPTION_FONT = os.getenv("AVE_CAPTION_FONT", "Inter")
 # Upscaling to the platform's standard size is allowed (decision D7), but capped so detail never falls apart.

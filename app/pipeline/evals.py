@@ -1,10 +1,10 @@
 """STEP 4 — guardrails + graders. The video is only shown to the user once it passes.
 
 Guardrails (deterministic, must ALL pass; a failure caps the overall score below the pass mark):
-  fps_preserved, resolution_target, sharpness_retained, audio_present_and_synced, loudness_standard,
-  no_black_or_frozen, generated_clips_consistent.
+  fps_preserved, resolution_target, sharpness_retained, color_fidelity, audio_present_and_synced,
+  loudness_standard, no_black_or_frozen, generated_clips_consistent.
 Graders (scored 0-100, weighted):
-  deterministic : duration_match, hook_timing, pacing_match, look_match, caption_coverage
+  deterministic : duration_match, hook_timing, pacing_match, caption_coverage, music_present
   AI (Claude vision on output frames vs brief, script and references): one score per explicit requirement
   of the brief plus hook strength, reference style match, caption style & readability, story coherence,
   visual consistency, professional polish.
@@ -49,7 +49,8 @@ def sharpness_ratio(result: RenderResult, script: EditScript, bundle: AnalysisBu
     sw = 360
     sh = int(round(sw * result.height / result.width / 2)) * 2
     ratios = []
-    tl = [t for t in result.timeline if t["source"].startswith("raw:")]
+    tl = [t for t in result.timeline if t["source"].startswith("raw:") and t.get("reframe", "crop") == "crop"
+          and t.get("camera_move", "none") == "none" and not t.get("shake")]
     for t in tl[:: max(1, len(tl) // samples)][:samples]:
         seg = next(s for s in script.segments if s.id == t["segment"])
         v = bundle.raw[int(seg.source.split(":")[1])]
@@ -67,6 +68,49 @@ def sharpness_ratio(result: RenderResult, script: EditScript, bundle: AnalysisBu
         if rs > 5:
             ratios.append(_sharp(out) / rs)
     return round(float(np.median(ratios)), 3) if ratios else None
+
+
+def color_fidelity(result: RenderResult, script: EditScript, bundle: AnalysisBundle, samples: int = 8) -> dict | None:
+    """Same crop of the source vs the rendered segment (before text is drawn): contrast, saturation and
+    brightness must not drop. Returns medians {contrast_ratio, saturation_ratio, brightness_diff} or None."""
+    sw = 320
+    sh = int(round(sw * result.height / result.width / 2)) * 2
+    rows = []
+    tl = [t for t in result.timeline if t["source"].startswith("raw:") and t.get("reframe", "crop") == "crop"
+          and t.get("camera_move", "none") == "none" and not t.get("shake") and t.get("file")]
+    for t in tl[:: max(1, len(tl) // samples)][:samples]:
+        seg = next((s for s in script.segments if s.id == t["segment"]), None)
+        segfile = result.path.parent / t["file"]
+        if seg is None or not segfile.exists():
+            continue
+        v = bundle.raw[int(seg.source.split(":")[1])]
+        rel = (t["out_end"] - t["out_start"]) * 0.6  # past any intro transition
+        src_t = seg.src_start + rel * seg.speed
+        geo = _seg_filter(seg.model_copy(update={"transition_in": "cut"}), v.tech.width, v.tech.height,
+                          result.width, result.height, 1000, script.model_copy(update={"look": type(script.look)()}))
+        geo = ",".join(x for x in geo.split(",") if x.startswith("crop"))
+        # untagged sources: decode with the matrix/range the output is tagged with (bt709 for SD/HD untagged),
+        # exactly as a player shows both; otherwise ffmpeg would guess bt601 for the source only
+        cs = v.tech.color_space
+        mat = cs if cs in ("bt709", "smpte170m", "bt470bg", "smpte240m", "bt2020nc", "bt2020c") else "bt709"
+        mat = {"bt2020nc": "bt2020", "bt2020c": "bt2020"}.get(mat, mat)
+        rng = "pc" if v.tech.color_range in ("pc", "full", "jpeg") else "tv"
+        ref = _decode_one(["-ss", f"{src_t:.3f}", "-i", v.path, "-vf",
+                           f"{geo},scale={sw}:{sh}:flags=area:in_color_matrix={mat}:in_range={rng}"], sw, sh)
+        out = _decode_one(["-ss", f"{rel:.3f}", "-i", str(segfile), "-vf", f"scale={sw}:{sh}:flags=area"], sw, sh)
+        if ref is None or out is None:
+            continue
+        mr, mo = media.frame_metrics(ref[None]), media.frame_metrics(out[None])
+        if mr["contrast"][0] < 3:
+            continue  # flat/black frame: ratios meaningless
+        rows.append((mo["contrast"][0] / mr["contrast"][0], mo["saturation"][0] / max(mr["saturation"][0], 1.0),
+                     mo["brightness"][0] - mr["brightness"][0]))
+    if not rows:
+        return None
+    a = np.array(rows)
+    return {"contrast_ratio": round(float(np.median(a[:, 0])), 3),
+            "saturation_ratio": round(float(np.median(a[:, 1])), 3),
+            "brightness_diff": round(float(np.median(a[:, 2])), 2)}
 
 
 def guardrails(result: RenderResult, script: EditScript, bundle: AnalysisBundle) -> list[CheckResult]:
@@ -90,6 +134,15 @@ def guardrails(result: RenderResult, script: EditScript, bundle: AnalysisBundle)
                               score=100 if ratio is None else min(100, ratio * 100),
                               detail=f"output/source sharpness ratio {ratio}",
                               fix="Reduce punch-in zoom (<=1.25) on soft shots and avoid speed ramps on low-light clips."))
+    cf = color_fidelity(result, script, bundle)
+    ok = cf is None or (cf["contrast_ratio"] >= 0.97 and cf["saturation_ratio"] >= 0.95 and abs(cf["brightness_diff"]) <= 6)
+    score = 100 if cf is None else max(0.0, min(100.0, 100 - max(0, 0.97 - cf["contrast_ratio"]) * 600
+                                                  - max(0, 0.95 - cf["saturation_ratio"]) * 600
+                                                  - max(0, abs(cf["brightness_diff"]) - 6) * 5))
+    checks.append(CheckResult(name="color_fidelity", kind="guardrail", passed=ok, score=score, data=cf or {},
+                              detail=f"vs source: {cf}" if cf else "no comparable frames",
+                              fix="Reset the look to neutral (contrast 1, saturation 1, brightness 0): the output "
+                                  "must keep the footage's original colour and contrast."))
     a_ok = out.has_audio and abs(out.duration - result.duration) < 0.15
     checks.append(CheckResult(name="audio_present_and_synced", kind="guardrail", passed=a_ok, score=100 if a_ok else 0,
                               detail=f"audio={out.has_audio}, duration {out.duration:.2f}s vs timeline {result.duration:.2f}s",
@@ -152,27 +205,17 @@ def deterministic_graders(result: RenderResult, script: EditScript, bundle: Anal
                                   score=max(0, 100 - rel * 80),
                                   detail=f"median shot {mine:.2f}s vs reference {ref_med:.2f}s",
                                   fix=f"Aim for ~{ref_med:.1f}s per shot like the references."))
-    if bundle.references:
-        frames, _ = media.sample_frames(result.path, 2)
-        m = media.frame_metrics(frames)
-        ob, osat = float(m["brightness"].mean()), float(m["saturation"].mean())
-        fb = statistics.mean(r.style.overall_brightness for r in bundle.references)
-        fs = statistics.mean(r.style.overall_saturation for r in bundle.references)
-        dist = abs(ob - fb) + abs(osat - fs)
-        checks.append(CheckResult(name="look_match", kind="grader", weight=1.0, passed=dist <= 35,
-                                  score=max(0, 100 - dist),
-                                  data={"out_brightness": ob, "ref_brightness": fb, "out_saturation": osat,
-                                        "ref_saturation": fs},
-                                  detail=f"brightness {ob:.0f} vs {fb:.0f}, "
-                                                                   f"saturation {osat:.0f} vs {fs:.0f}",
-                                  fix=f"Adjust grade: brightness {'up' if fb > ob else 'down'}, saturation "
-                                      f"{'up' if fs > osat else 'down'} toward the references."))
     has_words = any(v.audio.words for v in bundle.raw)
     if has_words and script.burn_captions:
         spoken = sum(1 for _ in result.captions)
         checks.append(CheckResult(name="caption_coverage", kind="grader", weight=1.0, passed=spoken > 0,
                                   score=100 if spoken else 0, detail=f"{spoken} caption words burned",
                                   fix="Burn captions for all speech."))
+    has_music = bool(result.music_credit)
+    checks.append(CheckResult(name="music_present", kind="grader", weight=1.0, passed=has_music,
+                              score=100 if has_music else 0,
+                              detail=(result.music_credit or {}).get("title", "no music"),
+                              fix="Add a music bed: set music_source to auto and choose a music_mood."))
     return checks
 
 

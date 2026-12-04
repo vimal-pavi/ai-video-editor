@@ -24,6 +24,9 @@ class TechSpec(BaseModel):
     pix_fmt: str = ""
     bit_depth: int = 8
     color_space: str = ""
+    color_transfer: str = ""   # e.g. bt709, arib-std-b67 (HLG, iPhone HDR), smpte2084 (PQ)
+    color_primaries: str = ""
+    color_range: str = ""
     video_bitrate_kbps: float = 0
     rotation: int = 0
     has_audio: bool = False
@@ -174,7 +177,12 @@ class AnalysisBundle(BaseModel):
 # --------------------------------------------------------------------------- Step 2: director's script
 
 CaptionPreset = Literal["bold_pop", "clean_minimal", "karaoke_highlight", "beauty_soft", "edu_boxed", "none"]
-Transition = Literal["cut", "fade", "flash", "zoom_punch"]
+Transition = Literal["cut", "fade", "flash", "zoom_punch", "whip"]
+# Motion-graphics animations for captions and headlines (see pipeline/captions.py)
+TextAnimation = Literal["pop_bounce", "slide_up", "drop_in", "zoom_slam", "wiggle", "fade_rise", "word_reveal",
+                        "highlight_box", "shake", "pop", "fade", "none"]
+CameraMove = Literal["none", "push_in", "pull_out", "pan_left", "pan_right"]
+Vibe = Literal["fun", "hype", "clean", "luxury", "educational", "emotional"]
 
 
 class Look(BaseModel):
@@ -197,6 +205,15 @@ class CaptionStyle(BaseModel):
     position: Literal["top", "middle", "lower_third", "bottom"] = "lower_third"
     uppercase: bool = True
     words_per_caption: int = Field(3, ge=1, le=12)
+    vibe: Vibe = Field("fun", description="drives animation mix, colour palette and sound effects")
+    animations: list[TextAnimation] = Field(
+        [], description="caption animations cycled group by group for variety; empty = chosen from the vibe")
+    emphasis_words: list[str] = Field(
+        [], description="key words (from the transcript) that get the big impact treatment: zoom_slam, centre, "
+                        "highlight colour, shake, impact sound")
+    palette: list[str] = Field([], description="extra highlight colours (#RRGGBB) rotated between caption groups")
+    sfx: bool = Field(True, description="play sound effects when captions/headlines animate in")
+    sfx_volume_db: float = Field(-9.0, description="sound effect level relative to full scale, -20..-3")
 
 
 class Segment(BaseModel):
@@ -215,8 +232,13 @@ class Segment(BaseModel):
     on_screen_text: str = Field("", description="headline / overlay text (not captions)")
     text_position: Literal["top", "middle", "lower_third", "bottom"] = "middle"
     text_size_pct: float = Field(9.0, ge=3, le=16, description="headline height as % of frame height")
-    text_animation: Literal["pop", "fade", "slide_up", "none"] = "pop"
+    text_animation: TextAnimation = "pop_bounce"
     text_highlight: list[str] = Field([], description="words of on_screen_text drawn in the highlight colour")
+    camera_move: CameraMove = Field("none", description="slow Ken Burns move across the segment (static shots)")
+    shake: bool = Field(False, description="short camera shake at the segment start (impact moments)")
+    reframe: Literal["crop", "blur_fill"] = Field(
+        "crop", description="crop = fill the frame (cuts edges); blur_fill = whole shot fitted over a blurred copy "
+                            "(no crop, no upscale loss) for landscape footage in a vertical video")
     replace_background: bool = Field(False, description="apply the script's background_replacement to this segment "
                                                         "(segment must be <= 5s)")
     purpose: str = ""
@@ -251,8 +273,14 @@ class EditScript(BaseModel):
     burn_captions: bool = True
     remove_silences: bool = True
     remove_fillers: bool = True
-    music_mood: str = ""
-    music_volume_db: float = -18
+    music_mood: str = Field("", description="e.g. upbeat, chill, hype, quirky, emotional, cinematic, luxury")
+    music_source: Literal["auto", "reference", "generated", "stock", "none"] = Field(
+        "auto", description="auto = user upload > music from the reference video (if it is music, not speech) > "
+                            "stock > generated music bed")
+    music_volume_db: float = Field(-6, description="music bed level relative to loudness-normalised voice, -14..-3 (ducked further under speech)")
+    progress_bar: bool = Field(False, description="thin animated progress bar (retention device for ads)")
+    cta_card: str = Field("", description="text of an animated, pulsing call-to-action button at the end; empty = none")
+    skills_used: list[str] = Field([], description="ids of editing skills from the skills catalog applied in this cut")
     segments: list[Segment]
     generated_clips: list[GeneratedClipRequest] = []
     background_replacement: str = ""  # prompt for a new background, empty = keep

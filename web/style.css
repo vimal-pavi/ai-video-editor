@@ -45,3 +45,8 @@ video{width:100%;max-height:70vh;border-radius:10px;background:#000}
 .stars button{border:none;font-size:22px;padding:0 2px;color:var(--line)}
 .stars button.on{color:var(--warn)}
 dl{margin:0;font-size:13px}dt{color:var(--muted);margin-top:6px}dd{margin:0}
+
+.sugg { list-style: none; padding: 0; margin: 0 0 12px; display: grid; gap: 6px; }
+.sugg label { display: flex; gap: 8px; align-items: flex-start; font-size: 14px; line-height: 1.35; }
+.sugg input { margin-top: 3px; }
+#feedback-card label[for] { display: block; margin: 8px 0 4px; }

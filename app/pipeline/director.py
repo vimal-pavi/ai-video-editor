@@ -16,6 +16,7 @@ from .. import config, llm
 from ..models import (AnalysisBundle, CaptionStyle, EditScript, EvalReport, Look, Segment, TimelineBeat,
                       VideoAnalysis)
 from .learning import playbook_text
+from .skills import SKILL_IDS, catalog
 
 log = logging.getLogger("ave.director")
 
@@ -32,18 +33,31 @@ Write the complete edit script the render engine will execute literally:
 - Sum over segments of (src_end - src_start)/speed must equal target_duration within ±5%.
 - The hook must land before the brief's hook deadline: open on the strongest moment, use on_screen_text
   and/or a punch-in. Vary framing with zoom (1.0-1.35) to make jump cuts feel intentional.
-- Match the reference grammar: shot length, cut rhythm, caption look/position, grade, energy curve.
+- Match the reference grammar: shot length, cut rhythm, caption look/position, energy curve.
+- COLOUR & QUALITY ARE SACRED: leave `look` neutral (all defaults). The output must look exactly as contrasty,
+  saturated and sharp as the raw footage. Never grade toward the references. Only if the user explicitly asks for
+  a grade, make it subtle (never lower contrast or saturation). Keep fps <= source fps; aspect ratio from the brief.
 - Pick a caption preset that suits the content (beauty -> beauty_soft, education -> edu_boxed,
   talking-head ads -> bold_pop or karaoke_highlight) unless the references show otherwise.
-- Look: express the grade as small, safe adjustments; do not degrade the image.
-- Keep fps <= source fps; aspect ratio from the brief.
+- CAPTIONS ARE MOTION GRAPHICS, never static: set captions.vibe from the content and tone (fun, hype, clean,
+  luxury, educational, emotional), choose a varied captions.animations mix (3-5 different ones), a palette of
+  2-4 highlight colours that suit the brand/footage, and 3-8 captions.emphasis_words (exact words from the
+  transcript that carry the message: numbers, offers, results, emotions). Keep sound effects on unless the tone
+  is serious; pick sfx_volume_db so they are cute, not loud (-12..-6).
+- MUSIC: there must be a fitting music bed. Set music_mood and music_source ("auto" uses the reference video's
+  music when it is music, otherwise an original track). Voice must stay clearly audible: music_volume_db -8..-5
+  (it ducks a further ~8 dB under speech automatically).
+- Use the editing SKILLS catalog: choose the skills that fit this video, apply each through the fields named in
+  its `how`, and list their ids in `skills_used`. Typical ad: hook_first, silence_cut, filler_retake_cut,
+  jump_cut_punch_in, kinetic_captions, keyword_emphasis, animated_headline, sfx_design, music_bed_ducking,
+  dynamic_transitions (sparingly), impact_shake (1-3 moments), progress_bar, cta_end_card, color_fidelity,
+  loudness_master.
 - Request generated clips / background replacement only when the gap analysis truly needs them and the
   brief allows it; describe them so they match the raw footage's look, lens and lighting.
-Plan only what `render_engine_capabilities` can execute (e.g. no sound effects or AI clips when they are
-unavailable; then keep original audio where it helps). Style every headline/CTA with text_position,
+Plan only what `render_engine_capabilities` can execute. Style every headline/CTA with text_position,
 text_size_pct, text_animation and text_highlight.
-On a revision, fix every failed check and every piece of user feedback explicitly, keep what worked,
-and explain the changes in `director_notes`."""
+On a revision, fix every failed check and every piece of user feedback explicitly (user feedback wins over
+graders), keep what worked, and explain the changes in `director_notes`."""
 
 
 def footage_map(v: VideoAnalysis, idx: int) -> dict:
@@ -89,6 +103,7 @@ def write_script(bundle: AnalysisBundle, *, previous: EditScript | None = None, 
             ctx["user_feedback"] = user_feedback
         if capabilities:
             ctx["render_engine_capabilities"] = capabilities
+        ctx["editing_skills_catalog"] = catalog()
         prompt = (f"Learned studio playbook (apply it):\n{playbook_text('director')}\n\n"
                   f"Project context (JSON):\n{json.dumps(ctx, default=str)}")
         try:
@@ -121,6 +136,21 @@ def sanitize(s: EditScript, bundle: AnalysisBundle) -> EditScript:
             continue
         segs.append(seg)
     s.segments = segs
+    # quality guardrail: the look may only enhance, never flatten or dull the footage
+    lk = s.look
+    lk.contrast = min(max(lk.contrast, 1.0), 1.12)
+    lk.saturation = min(max(lk.saturation, 1.0), 1.15)
+    lk.brightness = min(max(lk.brightness, -0.04), 0.04)
+    lk.gamma = min(max(lk.gamma, 0.95), 1.05)
+    lk.warmth = min(max(lk.warmth, -0.05), 0.05)
+    lk.sharpen = min(max(lk.sharpen, 0.0), 0.5)
+    lk.vignette = False
+    s.music_volume_db = min(max(s.music_volume_db, -14.0), -3.0)
+    c = s.captions
+    c.sfx_volume_db = min(max(c.sfx_volume_db, -20.0), -3.0)
+    c.palette = [x for x in c.palette if isinstance(x, str) and len(x) == 7 and x.startswith("#")][:5]
+    c.emphasis_words = [w for w in c.emphasis_words if w.strip()][:12]
+    s.skills_used = [k for k in s.skills_used if k in SKILL_IDS]
     return s
 
 
@@ -191,29 +221,13 @@ def heuristic_script(bundle: AnalysisBundle, previous: EditScript | None = None,
         segs[-1].role = "cta"
         segs[-1].on_screen_text = brief.cta[:60]
 
-    look = Look()
-    if previous and report and (lm := next((c for c in report.checks if c.name == "look_match" and not c.passed), None)) \
-            and lm.data:
-        # closed-loop correction from what the grader measured on the last render
-        look = previous.look.model_copy()
-        d = lm.data
-        look.brightness = max(-0.3, min(0.3, look.brightness + (d["ref_brightness"] - d["out_brightness"]) / 255))
-        look.saturation = max(0.5, min(1.8, look.saturation * d["ref_saturation"] / max(d["out_saturation"], 1)))
-    elif previous:
-        look = previous.look.model_copy()  # keep a grade that already passed
-    elif bundle.references:
-        rb = statistics.mean(v.style.overall_brightness for v in bundle.raw)
-        fb = statistics.mean(r.style.overall_brightness for r in bundle.references)
-        rs = statistics.mean(v.style.overall_saturation for v in bundle.raw) or 1
-        fs = statistics.mean(r.style.overall_saturation for r in bundle.references)
-        look.brightness = max(-0.15, min(0.15, (fb - rb) / 255))
-        look.saturation = max(0.7, min(1.5, fs / rs))
-        rw = statistics.mean(v.style.overall_warmth for v in bundle.raw)
-        fw = statistics.mean(r.style.overall_warmth for r in bundle.references)
-        look.warmth = max(-0.2, min(0.2, (fw - rw) / 255))
+    look = Look()  # colour fidelity: the heuristic director never grades
     preset = brief.caption_style if brief.caption_style in ("bold_pop", "clean_minimal", "karaoke_highlight",
                                                             "beauty_soft", "edu_boxed") else "bold_pop"
-    caps = CaptionStyle(preset=preset)
+    vibe = _vibe_for(" ".join(brief.tone or []) + " " + (brief.goal or "") + " " + (brief.platform or ""))
+    caps = CaptionStyle(preset=preset, vibe=vibe, emphasis_words=_emphasis_words(bundle))
+    if previous:
+        caps = previous.captions.model_copy()
     if report:  # react to failed checks
         for c in report.checks:
             if c.passed:
@@ -224,6 +238,7 @@ def heuristic_script(bundle: AnalysisBundle, previous: EditScript | None = None,
             if c.name == "caption_readability":
                 caps.size_pct = min(caps.size_pct + 1.0, 9)
 
+    music_db = previous.music_volume_db if previous else -6.0
     fb = " ".join(user_feedback or []).lower()
     if fb and segs:  # keyword understanding of feedback (the LLM director handles free-form feedback)
         if any(k in fb for k in ("hook", "punch", "opening", "start")):
@@ -237,8 +252,32 @@ def heuristic_script(bundle: AnalysisBundle, previous: EditScript | None = None,
         if any(k in fb for k in ("darker", "too bright")):
             look.brightness = max(-0.3, look.brightness - 0.05)
         if any(k in fb for k in ("more colour", "more color", "vibrant", "saturat")):
-            look.saturation = min(1.8, look.saturation * 1.15)
+            look.saturation = min(1.15, look.saturation * 1.08)
+        if any(k in fb for k in ("boring", "plain", "static", "fun", "vibe", "motion")):
+            caps.vibe = "fun" if caps.vibe in ("clean", "luxury", "emotional") else "hype"
+            caps.animations = []
+        if "music" in fb and any(k in fb for k in ("louder", "more music", "low", "quiet")):
+            music_db = -4.0
+        if "music" in fb and any(k in fb for k in ("softer", "too loud", "lower")):
+            music_db = -10.0
 
+    # skills: motion + structure
+    for i, sg in enumerate(segs):
+        dur = (sg.src_end - sg.src_start) / sg.speed
+        if i and dur >= 3.5 and sg.zoom <= 1.01:
+            sg.camera_move = "push_in" if i % 2 else "pull_out"
+        if i and i % 4 == 0:
+            sg.transition_in = "whip"
+    if segs:
+        segs[0].text_animation = "zoom_slam" if caps.vibe == "hype" else "pop_bounce"
+        if bundle.raw and bundle.raw[0].tech.orientation == "landscape" and brief.aspect_ratio in ("9:16", "4:5"):
+            for sg in segs:
+                sg.reframe = "crop" if sg.zoom > 1.01 else sg.reframe
+    if len(segs) > 2 and segs[-1].on_screen_text == brief.cta[:60]:
+        segs[-1].on_screen_text = ""  # the CTA becomes an animated button instead
+    mood = brief.music or _music_mood(caps.vibe)
+    if previous:
+        mood = previous.music_mood or mood
     t, beats = 0.0, []
     for s in segs:
         d = (s.src_end - s.src_start) / s.speed
@@ -249,6 +288,12 @@ def heuristic_script(bundle: AnalysisBundle, previous: EditScript | None = None,
     return EditScript(title="Heuristic cut", concept="Strongest moment first, then the story in order, tightened.",
                       target_duration=target, aspect_ratio=brief.aspect_ratio, fps=bundle.raw[0].tech.fps or 30,
                       look=look, captions=caps, segments=segs, beats=beats,
+                      music_mood=mood, music_source="auto", music_volume_db=music_db,
+                      progress_bar=target >= 15, cta_card=(brief.cta or "")[:30],
+                      skills_used=["hook_first", "silence_cut", "jump_cut_punch_in", "ken_burns", "kinetic_captions",
+                                   "keyword_emphasis", "animated_headline", "sfx_design", "music_bed_ducking",
+                                   "beat_sync", "dynamic_transitions", "progress_bar", "cta_end_card",
+                                   "color_fidelity", "loudness_master"],
                       director_notes="Heuristic director (no LLM configured).")
 
 
@@ -265,3 +310,42 @@ def _speech_spans(v: VideoAnalysis) -> list[tuple[float, float]]:
     if dur - t > 0.3:
         spans.append((max(0.0, t - 0.08), dur))
     return spans or [(0.0, dur)]
+
+
+def _vibe_for(text: str) -> str:
+    t = text.lower()
+    for keys, vibe in ((("hype", "energetic", "bold", "sport", "gym", "sale"), "hype"),
+                       (("luxury", "premium", "elegant", "beauty", "fashion"), "luxury"),
+                       (("educat", "tutorial", "explain", "how to", "tips"), "educational"),
+                       (("emotional", "story", "inspir", "heartfelt"), "emotional"),
+                       (("minimal", "clean", "corporate", "professional"), "clean")):
+        if any(k in t for k in keys):
+            return vibe
+    return "fun"
+
+
+def _music_mood(vibe: str) -> str:
+    return {"fun": "quirky upbeat", "hype": "hype energetic", "clean": "upbeat", "luxury": "luxury elegant",
+            "educational": "chill", "emotional": "emotional cinematic"}.get(vibe, "upbeat")
+
+
+_STOP = set("""a an the and or but so to of in on at for with from by is are was were be been it this that these those
+i you he she we they me my your our their its as if then than just very really also not no yes do does did have has
+had will would can could should about into over out up down more most some any all what which who when where why how
+there here like get got go going one two""".split())
+
+
+def _emphasis_words(bundle: AnalysisBundle) -> list[str]:
+    """Pick words worth slamming: numbers, money, superlatives, then the longest uncommon words."""
+    words = [w.word.strip(".,!?\"'") for v in bundle.raw for w in v.audio.words]
+    strong = [w for w in words if any(ch.isdigit() for ch in w) or w.startswith(("$", "₹", "€", "£"))
+              or w.lower() in {"free", "never", "best", "secret", "now", "new", "only", "save", "love", "wow",
+                               "instantly", "guaranteed", "easy", "fast"}]
+    rest = sorted({w for w in words if len(w) >= 7 and w.lower() not in _STOP}, key=lambda w: -len(w))
+    out: list[str] = []
+    for w in strong + rest:
+        if w and w.lower() not in {x.lower() for x in out}:
+            out.append(w)
+        if len(out) >= 6:
+            break
+    return out

@@ -60,8 +60,25 @@ def start(pid: str) -> None:
     _pool.submit(_safe, _run, pid)
 
 
-def start_revision(pid: str, feedback: str, rating: int | None) -> None:
-    _pool.submit(_safe, _revise, pid, feedback, rating)
+def start_revision(pid: str, feedback: str, rating: int | None, base_iteration: int | None = None,
+                   suggestions: list[str] | None = None) -> None:
+    _pool.submit(_safe, _revise, pid, feedback, rating, base_iteration, suggestions)
+
+
+def approve(pid: str, n: int | None = None) -> dict:
+    """The user accepts a version: it becomes the final output and the coach learns from the project."""
+    d = load(pid)
+    n = n or d.get("current_iteration") or d.get("best_iteration")
+    it = next((x for x in d.get("iterations", []) if x["n"] == n), None)
+    if it is None:
+        raise ValueError(f"no iteration {n}")
+    shutil.copy(pdir(pid) / it["video"], pdir(pid) / "output.mp4")
+    update(pid, status="approved", stage="done", approved_iteration=n, best_iteration=n, score=it["score"],
+           passed=it["score"] >= config.PASS_THRESHOLD and it["guardrails_passed"],
+           message=f"Version {n} approved. Download it below.")
+    log_event(pid, f"You approved version {n}")
+    _pool.submit(_safe, _learn, pid)
+    return {"ok": True, "iteration": n}
 
 
 def _safe(fn, pid, *a):
@@ -99,7 +116,6 @@ def _run(pid: str) -> None:
                         "cuts_per_minute": v.style.cuts_per_minute} for v in bundle.references],
         "brief": bundle.brief.model_dump(), "gaps": bundle.gaps.model_dump()})
     _iterate(pid, bundle, previous=None, user_feedback=None)
-    _learn(pid)
 
 
 def _iterate(pid: str, bundle: AnalysisBundle, previous: EditScript | None, user_feedback: list[str] | None,
@@ -143,26 +159,41 @@ def _iterate(pid: str, bundle: AnalysisBundle, previous: EditScript | None, user
         if report.guardrails_passed and report.overall >= config.PASS_THRESHOLD:
             break
         previous = script
-    passed = best["score"] >= config.PASS_THRESHOLD and best["guardrails_passed"]
-    shutil.copy(work / best["video"], work / "output.mp4")
-    update(pid, status="ready", stage="done", best_iteration=best["n"], score=best["score"], passed=passed,
-           message=("Ready" if passed else
-                    f"Best attempt scored {best['score']:.0f} (< {config.PASS_THRESHOLD:.0f}) after "
-                    f"{config.MAX_ITERATIONS} iterations; shown with the remaining issues listed."))
+    latest = history[-1] if history else best
+    passed = latest["score"] >= config.PASS_THRESHOLD and latest["guardrails_passed"]
+    shutil.copy(work / latest["video"], work / "output.mp4")
+    rep = EvalReport.model_validate_json((work / f"iter_{latest['n']:02d}" / "eval.json").read_text())
+    update(pid, status="review", stage="done", current_iteration=latest["n"], best_iteration=latest["n"],
+           score=latest["score"], passed=passed, suggestions=_suggestions(rep),
+           message=(f"Version {latest['n']} is ready (score {latest['score']:.0f}/100). Watch it, then approve it "
+                    f"or ask for an improved version."))
 
 
-def _revise(pid: str, feedback: str, rating: int | None) -> None:
+def _suggestions(rep: EvalReport) -> list[dict]:
+    """What the graders would fix next, most impactful first (shown to the user to accept or skip)."""
+    failed = [c for c in rep.checks if not c.passed and c.fix]
+    failed.sort(key=lambda c: -(c.weight * (100 - c.score) + (1000 if c.kind == "guardrail" else 0)))
+    return [{"id": c.name, "fix": c.fix, "score": round(c.score), "kind": c.kind} for c in failed[:8]]
+
+
+def _revise(pid: str, feedback: str, rating: int | None, base_iteration: int | None = None,
+            suggestions: list[str] | None = None) -> None:
     work = pdir(pid)
     d = load(pid)
-    fb = d.get("user_feedback", []) + [feedback]
+    fb = d.get("user_feedback", []) + ([feedback] if feedback else [])
     ratings = d.get("ratings", []) + ([rating] if rating is not None else [])
-    update(pid, status="running", stage="directing", user_feedback=fb, ratings=ratings)
+    update(pid, status="running", stage="directing", user_feedback=fb, ratings=ratings, suggestions=[])
     bundle = AnalysisBundle.model_validate_json((work / "analysis.json").read_text())
-    best_n = d["best_iteration"]
-    prev = EditScript.model_validate_json((work / f"iter_{best_n:02d}" / "script.json").read_text())
-    rep = EvalReport.model_validate_json((work / f"iter_{best_n:02d}" / "eval.json").read_text())
+    base = base_iteration or d.get("current_iteration") or d["best_iteration"]
+    log_event(pid, f"Improving version {base}" + (f" with your notes: {feedback}" if feedback else ""))
+    prev = EditScript.model_validate_json((work / f"iter_{base:02d}" / "script.json").read_text())
+    rep = EvalReport.model_validate_json((work / f"iter_{base:02d}" / "eval.json").read_text())
+    if suggestions is not None:
+        # the user picked which grader suggestions to apply; the rest are dropped from the report
+        keep = set(suggestions)
+        rep = rep.model_copy(update={"checks": [c for c in rep.checks if c.passed or c.name in keep]})
+    # this round's notes first; earlier notes stay in the list so nothing the user asked for is forgotten
     _iterate(pid, bundle, previous=prev, user_feedback=fb, start_report=rep)
-    _learn(pid)
 
 
 def rate(pid: str, rating: int) -> None:

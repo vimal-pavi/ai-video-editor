@@ -44,10 +44,11 @@ def test_captions_visible(bundle, preset):
 
     s = director.heuristic_script(b)
     s = s.model_copy(update={
-        "burn_captions": True, "music_mood": "",
-        "captions": s.captions.model_copy(update={"preset": preset, "position": "lower_third"}),
+        "burn_captions": True, "music_source": "none", "progress_bar": False, "cta_card": "",
+        "captions": s.captions.model_copy(update={"preset": preset, "position": "lower_third", "emphasis_words": [],
+                                                  "vibe": "clean", "animations": ["fade_rise"]}),
         "segments": [Segment(id="s1", source="raw:0", src_start=0, src_end=6, on_screen_text="STOP SCROLLING",
-                             text_position="top", text_animation="pop", text_highlight=["STOP"])],
+                             text_position="top", text_animation="pop_bounce", text_highlight=["STOP"])],
     })
     plain = s.model_copy(update={"burn_captions": False,
                                  "segments": [s.segments[0].model_copy(update={"on_screen_text": ""})]})

@@ -20,7 +20,7 @@ Status: v0.1 MVP runs end to end on a single server. This document covers:
 | 2 | Director writes the exact script: what happens every second, visuals, background, music, captions, pacing, hook at 3–4 s | `pipeline/director.py` → `EditScript` (beats + segments) |
 | 2 | List of factors that make the best script | §4 |
 | 3 | Implement the script: captions styled by content/reference, remove pauses/silences/repetitions, condense 5 min to 20–30 s, AI-generated clips, background change, new angles/close-ups, motion graphics | `pipeline/renderer.py` + `providers/` |
-| 4 | Evals and graders vs the plan, the user's expectations and the references; iterate until ≥90 % before showing the user | `pipeline/evals.py`, loop in `orchestrator.py` |
+| 4 | Evals and graders vs the plan, the user's expectations and the references; show each version to the user, who decides whether to run an improved round (their notes + ticked grader suggestions) or approve | `pipeline/evals.py`, loop in `orchestrator.py` |
 | 4 | Guardrails: quality never drops (fps, resolution, sharpness), generated footage matches the raw footage | Guardrails in `evals.py`, enforced in the renderer too |
 | 4 | Then show the user and take feedback | Web player + rating + feedback → revision loop |
 | 5 | A separate agent watches every project and improves prompts and parameters on its own, like an employee who learns | `pipeline/learning.py` (coach + playbook) |
@@ -181,21 +181,20 @@ The output is `EditScript`:
 | Reframe 16:9 → 9:16 / 1:1 / 4:5 | ✅ (centre or chosen point) | Crop around a chosen point; v2 adds face tracking |
 | Punch-in close-ups / new "angles" | ✅ | Crop zoom 1.0–2.0, animated zoom-punch transition |
 | Speed ramps / slow-mo | ✅ constant per segment | setpts + atempo |
-| Colour look / match references | ✅ | eq + colorbalance + unsharp + vignette, closed-loop correction |
-| Transitions | ✅ cut / fade / flash / zoom-punch | |
-| Captions styled by content | ✅ 5 presets (bold pop, karaoke highlight, clean minimal, beauty soft, edu boxed) | Drawn with Pillow (bundled Inter font), overlaid by ffmpeg; word-by-word highlight; no libass needed |
-| Headlines / CTA text | ✅ | ASS overlay style |
-| Music bed + loudness standard | ✅ (user-supplied music) | amix + loudnorm −14 LUFS / −1 dBTP |
+| Colour fidelity | ✅ | Source colour/contrast/HDR preserved; look stays neutral unless asked; `color_fidelity` guardrail fails any duller/softer version |
+| Transitions | ✅ cut / fade / flash / zoom-punch / whip | plus impact shake and Ken Burns camera moves |
+| Captions styled by content | ✅ 5 presets × 6 vibes × 11 animations (pop-bounce, slide-up, drop-in, zoom-slam, wiggle, highlight box, word reveal…) | Drawn with Pillow (bundled Inter font), overlaid by ffmpeg; emphasis words slam in centred; no libass needed |
+| Headlines / CTA end card / progress bar | ✅ | Animated, Pillow overlay |
+| Music bed + ducking + loudness standard | ✅ reference music, upload, stock, or generated original | sidechain ducking under speech, beat-phase aligned to cuts, master −14 LUFS / −1 dBTP |
+| Sound effects | ✅ | pops, boings, whooshes, impacts, chimes synced to captions and transitions, chosen by vibe (`audio_fx.py`) |
 | AI-generated clips | 🔌 adapter ready, **provider not chosen** | Veo / Runway / Kling / Luma (decision D3) |
 | Background replacement | 🔌 adapter ready, **provider not chosen** | Matting (e.g. RVM / SAM 2) + generated plate (decision D4) |
-| Motion graphics / animated titles | v2 | Remotion or MoviePy templates |
-| Licensed / generated music | v2 | Music API (decision D5) |
 
 **Quality rules enforced while rendering, not just checked afterwards:**
 - Every iteration re-renders from the original files, so there is no generation loss.
 - Never upscale beyond the source's crop.
 - Never exceed the source fps.
-- CRF 17 high-profile H.264, 48 kHz AAC at 192 kbps.
+- Near-lossless intermediates (CRF 10, PCM audio) and a single final encode (CRF 16 H.264, or 10-bit HEVC for HDR sources), 48 kHz AAC.
 
 ---
 

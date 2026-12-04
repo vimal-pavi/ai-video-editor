@@ -97,6 +97,10 @@ def structured(system: str, content: list[dict] | str, schema: type[T], *, effor
         raise LLMUnavailable(f"rate limited after retries: {e}") from e
     except anthropic.AuthenticationError as e:
         raise LLMUnavailable(f"bad credentials: {e}") from e
+    except anthropic.BadRequestError as e:
+        if "schema" in str(e).lower():  # never let a schema limit kill a project: fall back to heuristics
+            raise LLMUnavailable(f"structured-output schema rejected: {e}") from e
+        raise RuntimeError(f"Claude API error {e.status_code}: {e.message}") from e
     except anthropic.APIStatusError as e:
         raise RuntimeError(f"Claude API error {e.status_code}: {e.message}") from e
     except anthropic.APIConnectionError as e:

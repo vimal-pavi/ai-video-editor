@@ -5,10 +5,11 @@ Upload raw footage, reference videos you love, and a description of the video yo
 1. A 360° analysis of everything you gave it.
 2. A director writes a second-by-second script.
 3. The script is edited into a video.
-4. The video is graded against guardrails and quality checks, and re-edited until it scores at least 90 %.
-5. A coach agent learns from every project so the next one starts better.
+4. The video is graded against guardrails and quality checks (including colour/contrast fidelity to your footage and audible background music).
+5. **You review it.** The page shows the version, the grader's suggested fixes as checkboxes, and a notes box. Click **Make improved version** to run another round (your notes + the ticked suggestions), or **Approve**. You can look at and branch from any earlier version.
+6. On approval, a coach agent learns from the project so the next one starts better.
 
-You only see the video after it passes the quality checks. Then you can rate it or ask for changes.
+Every edit gets: background music that dips under speech (the reference video's music when it is music, your upload, stock music, or an original generated track), motion-graphics captions with varied animations and sound effects picked by the video's vibe, and a catalogue of 20 editing skills (`app/pipeline/skills.py`) the director chooses from. The source's colour, contrast and HDR are preserved; intermediates are near-lossless and there is a single final encode.
 
 The full design is in [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
 
@@ -27,8 +28,9 @@ Manual alternative: `pip install -r requirements.txt`, put `ANTHROPIC_API_KEY=..
 |---|---|---|
 | `AVE_LLM_MODEL` | `claude-opus-5-5` | Model for every agent |
 | `AVE_LLM_EFFORT` | `high` | Reasoning effort for the director |
-| `AVE_PASS_THRESHOLD` | `90` | Score needed before showing the user |
-| `AVE_MAX_ITERATIONS` | `4` | Max automatic re-edits per round |
+| `AVE_PASS_THRESHOLD` | `90` | Score at which extra automatic re-edits stop |
+| `AVE_MAX_ITERATIONS` | `1` | Versions made per round before asking you to review |
+| `AVE_RENDER_CRF` | `16` | Final encode quality (lower = higher quality, bigger file) |
 | `AVE_MAX_UPLOAD_BYTES` | 1 GB | Per-file upload limit |
 | `AVE_DATA_DIR` | `./data` | Projects and learned playbook |
 | `AVE_WHISPER_MODEL` | `small` | faster-whisper model size |
@@ -48,7 +50,9 @@ app/
   models.py               typed contracts between agents
   media.py                ffmpeg/ffprobe + numpy frame metrics
   llm.py                  Claude structured-output client
-  pipeline/captions.py    captions + headlines drawn with Pillow (works with any ffmpeg build)
+  pipeline/captions.py    animated captions, headlines, CTA drawn with Pillow (works with any ffmpeg build)
+  pipeline/audio_fx.py    original music generator + sound effects
+  pipeline/skills.py      the 20 editing skills the director picks from
   assets/fonts/           bundled Inter font (OFL licence)
   providers/              transcription, link download, video generation, background replacement
   pipeline/

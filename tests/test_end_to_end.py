@@ -23,7 +23,7 @@ def _ff(*args: str) -> None:
 def env(tmp_path_factory):
     tmp = tmp_path_factory.mktemp("ave")
     os.environ["AVE_DATA_DIR"] = str(tmp / "data")
-    os.environ["AVE_MAX_ITERATIONS"] = "2"
+    os.environ["AVE_MAX_ITERATIONS"] = "1"
     # raw: 3 visually different 6s parts at 1280x720, audio with a silent middle part
     parts = []
     for i, src in enumerate(["testsrc2", "mandelbrot", "smptehdbars"]):
@@ -63,7 +63,8 @@ def test_pipeline(env):
                             "brief_text": "10 second quirky reel, hook by the 2nd second. CTA: Try it free"})
     orchestrator._safe(orchestrator._run, pid)
     p = orchestrator.load(pid)
-    assert p["status"] == "ready", p.get("trace")
+    assert p["status"] == "review", p.get("trace")  # waits for the user after every version
+    assert len(p["iterations"]) == 1
 
     # Step 1: analysis detected the 3 parts and the reference's fast cuts
     a = json.loads((d / "analysis.json").read_text())
@@ -81,6 +82,25 @@ def test_pipeline(env):
     # Step 4: every iteration was evaluated and the guardrails hold
     ev = json.loads((d / f"iter_{p['best_iteration']:02d}" / "eval.json").read_text())
     assert ev["guardrails_passed"], [c for c in ev["checks"] if not c["passed"]]
+
+    # music bed + sound effects are always there now
+    ev_checks = {c["name"]: c for c in ev["checks"]}
+    assert ev_checks["music_present"]["passed"], ev_checks["music_present"]
+    assert ev_checks["color_fidelity"]["passed"], ev_checks["color_fidelity"]
+
+    # user asks for an improved version (with notes + chosen suggestions), then approves it
+    orchestrator._safe(orchestrator._revise, pid, "make the captions more fun and the music louder", 4, 1, [])
+    p = orchestrator.load(pid)
+    assert p["status"] == "review" and len(p["iterations"]) == 2, p.get("trace")
+    s2 = json.loads((d / "iter_02" / "script.json").read_text())
+    assert s2["music_volume_db"] > -6 or config.llm_enabled()
+    orchestrator.approve(pid, 2)
+    import time
+    for _ in range(120):
+        if json.loads(config.PLAYBOOK_PATH.read_text()).get("stats", {}).get("projects") if config.PLAYBOOK_PATH.exists() else False:
+            break
+        time.sleep(0.5)
+    assert orchestrator.load(pid)["status"] == "approved"
 
     # Step 5: the coach updated the playbook
     pb = json.loads(config.PLAYBOOK_PATH.read_text())

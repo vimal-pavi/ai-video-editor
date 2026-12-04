@@ -62,6 +62,18 @@ def _load_whisper(size: str, progress) -> object | None:
     return model
 
 
+def _decode_16k(path: str | Path):
+    """Mono 16 kHz float32 samples via ffmpeg (what Whisper expects)."""
+    import numpy as np
+
+    p = subprocess.run(["ffmpeg", "-v", "error", "-i", str(path), "-vn", "-ac", "1", "-ar", "16000",
+                        "-f", "f32le", "-"], capture_output=True, timeout=1800)
+    if p.returncode != 0:
+        log.warning("audio decode failed: %s", p.stderr.decode(errors="replace")[-300:])
+        return None
+    return np.frombuffer(p.stdout, dtype=np.float32).copy()
+
+
 def transcribe(path: str | Path, progress=lambda msg: None) -> tuple[str, list[WordTiming]]:
     """Speech-to-text with word timestamps. Needs `faster-whisper` (model downloads on first use).
 
@@ -76,8 +88,13 @@ def transcribe(path: str | Path, progress=lambda msg: None) -> tuple[str, list[W
         model = _load_whisper(os.getenv("AVE_WHISPER_MODEL", "small"), progress)
         if model is None:
             return "", []
-        segments, info = model.transcribe(str(path), word_timestamps=True, vad_filter=True)
-        total = max(float(getattr(info, "duration", 0) or 0), 1e-6)
+        audio = _decode_16k(path)
+        if audio is None or audio.size < 1600:
+            return "", []
+        # pass samples, not the file: faster-whisper's own decoder (PyAV) breaks across PyAV versions
+        # ("open() got an unexpected keyword argument 'metadata_errors'")
+        segments, info = model.transcribe(audio, word_timestamps=True, vad_filter=True)
+        total = max(audio.size / 16000, 1e-6)
         words: list[WordTiming] = []
         last_pct = -1
         for seg in segments:
